@@ -307,13 +307,13 @@ jobs:
             || { echo "wpad 未启用"; exit 1; }
 
           # 检查本次要求的软件包是否被 Kconfig 接受
+          
           required_packages="
           luci-app-smartdns
           mosdns
           luci-app-mosdns
           v2ray-geoip
           v2ray-geosite
-          dae
           daed
           luci-app-daede
           luci-theme-vantage
@@ -321,6 +321,7 @@ jobs:
           luci-i18n-vantage-zh-cn
           luci-i18n-vantage-theme-zh-cn
           "
+
 
           for pkg in ${required_packages}; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
