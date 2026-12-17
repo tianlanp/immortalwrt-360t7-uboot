@@ -40,23 +40,21 @@ jobs:
             libmpc-dev libmpfr-dev libncurses-dev libssl-dev libtool libzstd-dev \
             linux-libc-dev lua5.4 lzma ninja-build patch pkgconf python3 python3-pip \
             python3-setuptools quilt rsync subversion swig time u-boot-tools upx-ucl \
-            wget xz-utils zlib1g-dev
+            wget zlib1g-dev
           pip3 install pyelftools meson
 
       - name: Clone ImmortalWrt
         run: |
           git clone --depth=1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} immortalwrt
-          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> ${GITHUB_ENV}
+          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> $GITHUB_ENV
 
       - name: Update feeds
         run: |
           cd immortalwrt
-          # daede 一体化 feed：同一仓库出 dae / daed / luci-app-daede
-          # 支持 aarch64_generic + SDK 25.12 + apk，与 360T7 (MT7981B) 匹配
-          cat >> feeds.conf.default <<'FEEOF'
+          cat >> feeds.conf.default <<'EOF'
           src-git daede https://github.com/kenzok8/openwrt-daede.git;main
           src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
-          FEEOF
+          EOF
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds install -p daede dae
@@ -65,42 +63,34 @@ jobs:
           ./scripts/feeds install -p vantage luci-theme-vantage
           ./scripts/feeds install -p vantage luci-app-vantage
 
-      # ------------------------------------------------------------------
-      # 上次断言失败的真正原因（与 feed 无关）：
-      # dae / daed 的 Makefile 中 DEPENDS 含 +@KERNEL_XDP_SOCKETS，
-      # 这是 Kconfig 可见性条件，ImmortalWrt 默认不开该内核开关，
-      # 于是 dae/daed 不可选 -> 依赖它们的 luci-app-daede 也不可选
-      # -> make defconfig 静默剔除写进去的那行 -> 断言 exit 1。
-      # 本步骤在正式编译前验证开关是否存在，避免再白跑几小时。
-      # ------------------------------------------------------------------
       - name: Check kernel switches (XDP/BTF)
         run: |
           cd immortalwrt
           echo "=== config/Config-kernel.in 是否定义 KERNEL_XDP_SOCKETS ==="
-          if grep -q "^config KERNEL_XDP_SOCKETS" config/Config-kernel.in; then
-            echo "OK: KERNEL_XDP_SOCKETS 开关存在，可在 .config 中手工打开"
-          else
-            echo "ERROR: 当前 ImmortalWrt 源码没有 KERNEL_XDP_SOCKETS 开关"
-            echo "       dae/daed 的 +@KERNEL_XDP_SOCKETS 永远无法满足，"
-            echo "       luci-app-daede 必然被 defconfig 剔除"
-            echo "       对策：换更新的 ImmortalWrt commit，或改用官方 feed daeuniverse/openwrt-feed-dae"
-            exit 1
-          fi
+          grep -q "config KERNEL_XDP_SOCKETS" config/Config-kernel.in && \
+            echo "OK: KERNEL_XDP_SOCKETS 开关存在" || \
+            { echo "错误: 源码未定义 KERNEL_XDP_SOCKETS，需更新 REPO_BRANCH"; exit 1; }
           echo "=== KERNEL_DEBUG_INFO_BTF 是否定义 ==="
-          if grep -q "^config KERNEL_DEBUG_INFO_BTF" config/Config-kernel.in; then
-            echo "OK: KERNEL_DEBUG_INFO_BTF 开关存在"
-          else
-            echo "WARN: 无该开关，BTF choice 可能退到 vmlinux-btf（数十 MB），留意 Image too big"
-          fi
+          grep -q "config KERNEL_DEBUG_INFO_BTF" config/Config-kernel.in && \
+            echo "OK: KERNEL_DEBUG_INFO_BTF 开关存在" || \
+            { echo "错误: 源码未定义 KERNEL_DEBUG_INFO_BTF"; exit 1; }
           echo "=== daede feed 实际产出的包名 ==="
           grep -rh "^PKG_NAME:=" feeds/daede/*/Makefile 2>/dev/null | sort -u
-          echo "=== luci-app-daede 依赖的 ucode-mod-socket 是否存在 ==="
-          ./scripts/feeds search ucode-mod-socket 2>&1 | head -10
+          echo "=== ucode-mod-socket 是否存在 ==="
+          if grep -rq "Package/ucode-mod-socket" feeds/packages/lang/ucode/Makefile 2>/dev/null; then
+            echo "OK: ucode-mod-socket 在 packages/lang/ucode 中定义"
+          else
+            echo "WARN: packages/lang/ucode 中未找到 ucode-mod-socket"
+            echo "--- 全仓库搜索 ---"
+            grep -rn "ucode-mod-socket" feeds/ --include=Makefile 2>/dev/null | head -10
+            echo "--- ucode 目录下所有模块 ---"
+            grep -h "^define Package/ucode-mod" feeds/packages/lang/ucode/Makefile 2>/dev/null
+          fi
 
       - name: Copy config
         run: |
           cd immortalwrt
-          cp ../configs/360t7-${{ inputs.layout }}.config .config
+          cp ../configs/360t7-uboot-108m.config .config
 
       - name: Prepare config
         run: |
@@ -110,19 +100,23 @@ jobs:
           sed -i '/passwall/d' .config
           sed -i '/smartdns/d' .config
 
-          # ---- 2. 打开内核 eBPF 开关（必须在 make defconfig 之前）----
-          # XDP_SOCKETS: dae/daed 的硬可见性条件，不开 = 包不可选 = 上次失败根因
-          # DEBUG_INFO_BTF: CO-RE 需要内核自带 BTF，不开会退回 vmlinux-btf 包（体积暴涨）
-          echo "CONFIG_KERNEL_XDP_SOCKETS=y" >> .config
-          echo "CONFIG_KERNEL_DEBUG_INFO_BTF=y" >> .config
-          echo "CONFIG_KERNEL_DEBUG_INFO=y" >> .config
-          echo "CONFIG_KERNEL_BPF_SYSCALL=y" >> .config
+          # ---- 2. 内核开关：XDP + BTF（必须在 make defconfig 之前）----
+          # BTF 在 Linux Kconfig 里有硬前置依赖，缺任一项都会被静默丢弃
+          cat >> .config <<'EOF'
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_KERNEL_BPF_SYSCALL=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # 以下三项会压制 BTF，必须显式关闭
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          # CONFIG_KERNEL_DEBUG_INFO_SPLIT is not set
+          # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
+          EOF
 
           # ---- 3. 强制启用 daede / mosdns / vantage ----
           for pkg in \
-            dae \
-            daed \
             luci-app-daede \
+            ucode-mod-socket \
             luci-app-mosdns \
             luci-theme-vantage \
             luci-app-vantage ; do
@@ -130,48 +124,47 @@ jobs:
               echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
 
-          # ---- 4. 追加 extra-packages.config（若存在）----
+          # ---- 4. 显式排除 vmlinux-btf（几十 MB，108M 分区装不下）----
+          sed -i '/CONFIG_PACKAGE_vmlinux-btf/d' .config
+
+          # ---- 5. 追加 extra-packages.config（若存在）----
           if [ -f ../configs/extra-packages.config ]; then
             grep -v '^#' ../configs/extra-packages.config | \
               grep -v '^$' >> .config
           fi
 
-          # ---- 5. 追加 workflow 输入的额外插件 ----
+          # ---- 6. 追加 workflow 输入的额外插件 ----
           for p in ${{ inputs.extra_packages }}; do
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
 
-          # ---- 6. 去重并生成最终配置 ----
+          # ---- 7. 去重并生成最终配置 ----
           sort -u .config -o .config
           make defconfig
-
-          echo "=== defconfig 后内核开关实际状态 ==="
-          grep -E "^CONFIG_KERNEL_(XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL|DEBUG_INFO)=" .config || echo "（内核开关未生效）"
 
       - name: Assert config
         run: |
           cd immortalwrt
-          echo "=== 1) 校验内核 eBPF 开关（根因项，优先报） ==="
+          echo "=== 1) 内核开关（根因项，优先报）==="
           grep -q "^CONFIG_KERNEL_XDP_SOCKETS=y" .config || \
-            { echo "ERROR: CONFIG_KERNEL_XDP_SOCKETS 未生效 -> dae/daed 的 +@KERNEL_XDP_SOCKETS 条件不满足"; exit 1; }
+            { echo "错误: CONFIG_KERNEL_XDP_SOCKETS 未生效"; exit 1; }
           grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" .config || \
-            { echo "ERROR: CONFIG_KERNEL_DEBUG_INFO_BTF 未生效 -> 会退回 vmlinux-btf，rootfs 体积暴涨"; exit 1; }
-          echo "=== 2) 校验关键包是否启用 ==="
-          grep -q "^CONFIG_PACKAGE_dae=y" .config || \
-            { echo "ERROR: dae 未启用（内核开关已开仍失败 -> 查 kmod-sched-bpf / v2ray-geoip 依赖）"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_daed=y" .config || \
-            { echo "ERROR: daed 未启用"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-daede=y" .config || \
-            { echo "ERROR: luci-app-daede 未启用（feed 拉取失败或依赖不可满足）"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-mosdns=y" .config || \
-            { echo "ERROR: luci-app-mosdns not enabled"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-theme-vantage=y" .config || \
-            { echo "ERROR: vantage theme not enabled (feed 拉取失败？)"; exit 1; }
+            { echo "错误: CONFIG_KERNEL_DEBUG_INFO_BTF 未生效 -> 检查 REDUCED/SPLIT 是否已关闭"; exit 1; }
+          echo "=== 2) 关键包 ==="
+          for p in dae daed luci-app-daede ucode-mod-socket luci-app-mosdns luci-theme-vantage; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || \
+              { echo "错误: $p 未启用"; exit 1; }
+          done
+          echo "=== 3) vmlinux-btf 必须不在 ==="
+          if grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" .config; then
+            echo "错误: vmlinux-btf 会被装入，108M 分区必溢出"; exit 1
+          fi
+          echo "=== 4) passwall 必须已移除 ==="
           if grep -q "passwall" .config; then
-            echo "ERROR: passwall still present"; exit 1
+            echo "错误: passwall still present"; exit 1
           fi
           echo "=== 校验通过 ==="
-          grep -E "daede|daed|^CONFIG_PACKAGE_dae=|mosdns|vantage|XDP_SOCKETS|DEBUG_INFO_BTF" .config
+          grep -E "XDP_SOCKETS|DEBUG_INFO_BTF|daede|^CONFIG_PACKAGE_dae=|mosdns|vantage|ucode-mod-socket" .config
 
       - name: Download packages
         run: |
