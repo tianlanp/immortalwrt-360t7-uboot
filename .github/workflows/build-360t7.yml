@@ -56,7 +56,11 @@ jobs:
           src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
           EOF
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
+          # 只装需要的 core feed，不要 -a
+          ./scripts/feeds install -a -p packages
+          ./scripts/feeds install -a -p luci
+          ./scripts/feeds install -a -p routing
+          ./scripts/feeds install -a -p telephony
           ./scripts/feeds install -p daede dae
           ./scripts/feeds install -p daede daed
           ./scripts/feeds install -p daede luci-app-daede
