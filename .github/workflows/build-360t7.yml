@@ -113,31 +113,29 @@ jobs:
       # 第三方源码
       # =====================================================
 
+      
       - name: Add third-party package sources
         if: steps.upstream.outputs.need == 'true'
         run: |
           set -euo pipefail
-
           cd openwrt
 
-          # DAeDe 整合版
+          # DAeDe：dae / daed / luci-app-daede
           git clone --depth 1 \
             https://github.com/kenzok8/openwrt-daede.git \
             package/daede-src
 
-          # Vantage 主题 + Dashboard
+          # Vantage：主题和 Dashboard
           git clone --depth 1 \
             https://github.com/anothaDev/luci-theme-vantage.git \
             package/vantage-src
 
-          # MosDNS v5
-          # 删除上游已有的同名包，避免重复定义
+          # MosDNS v5：清理上游同名包的 Makefile
           find feeds package -type f \
             \( -path '*/mosdns/Makefile' -o -path '*/v2ray-geodata/Makefile' \) \
-            -print0 2>/dev/null |
-          while IFS= read -r -d '' f; do
-            rm -rf "$(dirname "$f")"
-          done
+            -delete
+
+          rm -rf package/mosdns package/v2ray-geodata
 
           git clone --depth 1 --branch v5 \
             https://github.com/sbwml/luci-app-mosdns.git \
@@ -147,13 +145,38 @@ jobs:
             https://github.com/sbwml/v2ray-geodata.git \
             package/v2ray-geodata
 
-          # 注册本地 feed
+          # 注册本地软件源
           cat >> feeds.conf.default <<'EOF'
           src-link daede package/daede-src
           src-link vantage package/vantage-src
           EOF
 
-          echo "第三方源码准备完成"
+          echo "第三方源码下载完成"
+
+      - name: Update feeds
+        if: steps.upstream.outputs.need == 'true'
+        run: |
+          set -euo pipefail
+          cd openwrt
+
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          # 验证 DAeDe
+          test -f package/daede-src/dae/Makefile
+          test -f package/daede-src/daed/Makefile
+          test -f package/daede-src/luci-app-daede/Makefile
+
+          # 验证 Vantage
+          test -f package/vantage-src/luci-theme-vantage/Makefile
+          test -f package/vantage-src/luci-app-vantage/Makefile
+
+          # 验证 MosDNS
+          test -f package/mosdns/luci-app-mosdns/Makefile
+          test -f package/mosdns/mosdns/Makefile
+          test -f package/v2ray-geodata/Makefile
+
+          echo "第三方软件包目录检查通过"
 
       - name: Update feeds
         if: steps.upstream.outputs.need == 'true'
@@ -239,7 +262,8 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-mt7915e=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7981-firmware=y" >> .config
 
-          # eBPF / BTF 内核配置
+          
+          # DAeDe 所需的内核 BTF / eBPF 支持
           cat >> .config <<'EOF'
           CONFIG_DEVEL=y
           CONFIG_KERNEL_DEBUG_INFO=y
@@ -251,6 +275,7 @@ jobs:
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_BPF_TOOLCHAIN_HOST=y
           EOF
+
 
           # 用户手动输入的软件包
           for pkg in ${EXTRA}; do
