@@ -47,6 +47,10 @@ jobs:
 
           pip3 install pyelftools meson
 
+      # ==========================================
+      # Clone ImmortalWrt
+      # ==========================================
+
       - name: Clone ImmortalWrt
         run: |
           git clone --depth=1 -b "${REPO_BRANCH}" \
@@ -54,9 +58,9 @@ jobs:
 
           echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
-      # ==================================================
-      # Feeds
-      # ==================================================
+      # ==========================================
+      # Feeds and third-party packages
+      # ==========================================
 
       - name: Update feeds
         run: |
@@ -69,69 +73,87 @@ jobs:
 
           ./scripts/feeds update -a
 
-          # 移除原有 mosdns / v2ray-geodata 冲突包
-          echo "=== 清理原有 MosDNS 软件包 ==="
+          # Remove conflicting upstream packages
+          rm -rf feeds/packages/net/mosdns
+          rm -rf feeds/packages/net/v2ray-geodata
 
-          find package feeds -type f -name Makefile \
-            -exec grep -lE \
-            '^[[:space:]]*PKG_NAME[[:space:]]*:?=[[:space:]]*(mosdns|v2ray-geodata)[[:space:]]*$' \
-            {} + 2>/dev/null | while read -r file; do
-              echo "REMOVE: $file"
-              rm -f "$file"
-            done
-
-          # 添加 MosDNS v5 官方推荐源码
+          # Install MosDNS v5 source
+          rm -rf package/mosdns
           git clone --depth=1 -b v5 \
             https://github.com/sbwml/luci-app-mosdns \
             package/mosdns
 
+          # Install GeoData source
+          rm -rf package/v2ray-geodata
           git clone --depth=1 \
             https://github.com/sbwml/v2ray-geodata \
             package/v2ray-geodata
 
-          # 安装基础 feeds
+          # Check MosDNS source files
+          echo "=== MosDNS Makefiles ==="
+
+          for p in mosdns luci-app-mosdns geo2txt; do
+            if [ -f "package/mosdns/$p/Makefile" ]; then
+              echo "OK: $p"
+            else
+              echo "ERROR: Missing $p Makefile"
+              exit 1
+            fi
+          done
+
+          # Check GeoData source
+          echo "=== GeoData Makefile ==="
+
+          test -f package/v2ray-geodata/Makefile
+
+          grep -E \
+            'define Package/(v2ray-geoip|v2ray-geosite)' \
+            package/v2ray-geodata/Makefile
+
+          # Fix APK-compatible package versions if needed
+          sed -i -E \
+            's/VER\)-\$\((PKG_RELEASE)\)/VER)-r$(PKG_RELEASE)/g' \
+            package/v2ray-geodata/Makefile
+
+          # Install standard feeds
           ./scripts/feeds install -a -p packages
           ./scripts/feeds install -a -p luci
           ./scripts/feeds install -a -p routing
           ./scripts/feeds install -a -p telephony
 
-          # 安装 DAED 组件
-          for pkg in dae daed luci-app-daede; do
-            if find feeds/daede -type f -path "*/${pkg}/Makefile" \
+          # Install DAED
+          for p in daed luci-app-daede; do
+            if find feeds/daede -type f -path "*/$p/Makefile" \
                 | grep -q .; then
-              echo "INSTALL: $pkg"
-              ./scripts/feeds install -p daede "$pkg"
+              ./scripts/feeds install -p daede "$p"
+              echo "OK: $p"
             else
-              echo "OPTIONAL MISSING: $pkg"
+              echo "ERROR: DAED package missing: $p"
+              exit 1
             fi
           done
 
-          # 安装 Vantage 组件
-          for pkg in luci-theme-vantage luci-app-vantage; do
-            if find feeds/vantage -type f -path "*/${pkg}/Makefile" \
+          # Install Vantage
+          for p in luci-theme-vantage luci-app-vantage; do
+            if find feeds/vantage -type f -path "*/$p/Makefile" \
                 | grep -q .; then
-              echo "INSTALL: $pkg"
-              ./scripts/feeds install -p vantage "$pkg"
+              ./scripts/feeds install -p vantage "$p"
+              echo "OK: $p"
             else
-              echo "OPTIONAL MISSING: $pkg"
+              echo "ERROR: Vantage package missing: $p"
+              exit 1
             fi
           done
 
-          # 确认 MosDNS 源码
-          test -f package/mosdns/luci-app-mosdns/Makefile
-          test -f package/v2ray-geodata/Makefile
+          echo "=== Feeds preparation completed ==="
 
-          echo "OK: MosDNS v5 source installed"
-
-      # ==================================================
+      # ==========================================
       # Kernel diagnostics
-      # ==================================================
+      # ==========================================
 
       - name: Check kernel switches (XDP/BTF)
         run: |
           cd immortalwrt
-
-          echo "=== Kernel config ==="
 
           for symbol in \
             KERNEL_XDP_SOCKETS \
@@ -146,19 +168,15 @@ jobs:
             fi
           done
 
-          echo "=== DAED packages ==="
+          echo "=== DAED source ==="
+          find feeds/daede -name Makefile -print
 
-          find feeds/daede -name Makefile -print 2>/dev/null
+          echo "=== ucode source ==="
+          find package feeds -path '*/ucode/Makefile' -print 2>/dev/null || true
 
-          echo "=== ucode socket module ==="
-
-          find package feeds -path '*/ucode/Makefile' -print 2>/dev/null
-
-          echo "Kernel inspection completed"
-
-      # ==================================================
-      # Config
-      # ==================================================
+      # ==========================================
+      # Copy device config
+      # ==========================================
 
       - name: Copy config
         run: |
@@ -168,63 +186,72 @@ jobs:
 
           cp ../configs/360t7-uboot-108m.config .config
 
+      # ==========================================
+      # Prepare config
+      # ==========================================
+
       - name: Prepare config
         env:
           EXTRA_PACKAGES: ${{ inputs.extra_packages }}
         run: |
           cd immortalwrt
 
-          # 1. 移除不需要的软件包
+          # 1. Remove unwanted packages
           sed -i '/passwall/d' .config
           sed -i '/smartdns/d' .config
 
-          # 2. 内核 XDP + BTF
+          # 2. Kernel XDP + BTF
           cat >> .config <<'EOF'
 
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_KERNEL_BPF_SYSCALL=y
           CONFIG_KERNEL_DEBUG_INFO=y
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
-
           # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           # CONFIG_KERNEL_DEBUG_INFO_SPLIT is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
           EOF
 
-          # 3. 强制启用需要的软件包
+          # 3. Enable package helper
           enable_package() {
             pkg="$1"
 
-            # 清理同名旧配置，避免重复定义
             sed -i \
               -e "/^CONFIG_PACKAGE_${pkg}=/d" \
               -e "/^# CONFIG_PACKAGE_${pkg} is not set$/d" \
               .config
 
             echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+
             echo "ENABLE: ${pkg}"
           }
 
-          # DAED
+          # 4. DAED
           enable_package daed
           enable_package luci-app-daede
 
-          # ucode socket
+          # dae is optional; do not force it
+
+          # 5. ucode socket
           enable_package ucode-mod-socket
 
-          # MosDNS
+          # 6. MosDNS v5
           enable_package mosdns
           enable_package luci-app-mosdns
-          enable_package v2ray-geodata
+          enable_package geo2txt
 
-          # Vantage
+          # 7. GeoData actual package names
+          enable_package v2ray-geoip
+          enable_package v2ray-geosite
+
+          # 8. Vantage
           enable_package luci-theme-vantage
           enable_package luci-app-vantage
 
-          # 4. 不编译独立 vmlinux-btf
+          # 9. Exclude vmlinux-btf
           sed -i '/CONFIG_PACKAGE_vmlinux-btf=/d' .config
 
-          # 5. 额外插件配置文件
+          # 10. Additional config file
           if [ -f ../configs/extra-packages.config ]; then
             while IFS= read -r line; do
               case "$line" in
@@ -240,72 +267,58 @@ jobs:
             done < ../configs/extra-packages.config
           fi
 
-          # 6. Workflow 输入的额外插件
+          # 11. Workflow extra packages
           read -r -a EXTRA_ARRAY <<< "$EXTRA_PACKAGES"
 
           for pkg in "${EXTRA_ARRAY[@]}"; do
             if [[ "$pkg" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
               enable_package "$pkg"
             else
-              echo "INVALID PACKAGE NAME: $pkg"
+              echo "ERROR: Invalid package name: $pkg"
               exit 1
             fi
           done
 
-          # 7. 生成最终配置
+          # 12. Final config
           make defconfig
 
-          echo "=== Final package config ==="
+          echo "=== MosDNS and GeoData config ==="
 
           grep -E \
-            'CONFIG_PACKAGE_(dae|daed|luci-app-daede|ucode-mod-socket|mosdns|luci-app-mosdns|v2ray-geodata|luci-theme-vantage|luci-app-vantage)=y' \
+            '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns|geo2txt|v2ray-geoip|v2ray-geosite)=y$' \
             .config || true
 
-      # ==================================================
+      # ==========================================
       # DAED diagnostics
-      # ==================================================
+      # ==========================================
 
       - name: Diagnose dae deps
         run: |
           cd immortalwrt
 
           echo "=== dae Makefile ==="
-
           find feeds/daede -path '*/dae/Makefile' \
             -exec cat {} \; 2>/dev/null || true
 
           echo "=== daed Makefile ==="
-
           find feeds/daede -path '*/daed/Makefile' \
             -exec cat {} \; 2>/dev/null || true
 
-          echo "=== Kernel config ==="
-
+          echo "=== Kernel symbols ==="
           grep -E \
-            'XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL|DEBUG_INFO=' \
+            'XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL' \
             .config || true
 
-          echo "=== DAED package status ==="
+          echo "=== DAED config ==="
+          grep -iE 'dae|daed|ucode-mod-socket' .config || true
 
-          for p in dae daed luci-app-daede; do
-            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
-              echo "OK: $p"
-            else
-              echo "OPTIONAL MISSING: $p"
-            fi
-          done
-
-          true
-
-      # ==================================================
+      # ==========================================
       # Assert config
-      # ==================================================
+      # ==========================================
 
       - name: Assert config
         run: |
           cd immortalwrt
-
-          echo "=== Required packages ==="
 
           REQUIRED_PACKAGES=(
             daed
@@ -313,12 +326,16 @@ jobs:
             ucode-mod-socket
             mosdns
             luci-app-mosdns
-            v2ray-geodata
+            geo2txt
+            v2ray-geoip
+            v2ray-geosite
             luci-theme-vantage
             luci-app-vantage
           )
 
           FAILED=0
+
+          echo "=== Required packages ==="
 
           for p in "${REQUIRED_PACKAGES[@]}"; do
             if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
@@ -329,11 +346,10 @@ jobs:
             fi
           done
 
-          # dae 是可选内核代理核心
           if grep -q '^CONFIG_PACKAGE_dae=y' .config; then
             echo "OK: dae"
           else
-            echo "OPTIONAL: dae 未启用，继续使用 daed"
+            echo "OPTIONAL: dae not enabled"
           fi
 
           if [ "$FAILED" -ne 0 ]; then
@@ -343,9 +359,9 @@ jobs:
 
           echo "All required packages passed"
 
-      # ==================================================
+      # ==========================================
       # Download
-      # ==================================================
+      # ==========================================
 
       - name: Download packages
         run: |
@@ -353,9 +369,9 @@ jobs:
 
           make download -j"$(nproc)" || make download -j1
 
-      # ==================================================
+      # ==========================================
       # Build
-      # ==================================================
+      # ==========================================
 
       - name: Build
         run: |
@@ -363,9 +379,9 @@ jobs:
 
           make -j"$(nproc)" || make -j1 V=s
 
-      # ==================================================
+      # ==========================================
       # Package info
-      # ==================================================
+      # ==========================================
 
       - name: Package info
         run: |
@@ -375,17 +391,18 @@ jobs:
 
           ls -lh bin/targets/mediatek/filogic/
 
-          echo "=== BIN sizes ==="
+          echo "=== Firmware sizes ==="
 
-          du -h bin/targets/mediatek/filogic/*.bin
+          find bin/targets/mediatek/filogic/ \
+            -maxdepth 1 -name '*.bin' -exec du -h {} \;
 
-          echo "=== Manifest ==="
+          echo "=== Manifests ==="
 
           ls -lh bin/targets/mediatek/filogic/*.manifest
 
-      # ==================================================
+      # ==========================================
       # Upload
-      # ==================================================
+      # ==========================================
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
