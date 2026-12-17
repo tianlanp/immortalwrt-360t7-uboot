@@ -63,29 +63,59 @@ jobs:
           ./scripts/feeds install -p vantage luci-theme-vantage
           ./scripts/feeds install -p vantage luci-app-vantage
 
+      # 这一步只做「信息采集」，不再决定成败：
+      # 上一版在这里挂掉是因为 grep 了一个不存在的文件路径（exit 2），
+      # 与配置本身无关。真正的成败判定全部交给后面的 Assert config。
       - name: Check kernel switches (XDP/BTF)
         run: |
           cd immortalwrt
-          echo "=== config/Config-kernel.in 是否定义 KERNEL_XDP_SOCKETS ==="
-          grep -q "config KERNEL_XDP_SOCKETS" config/Config-kernel.in && \
-            echo "OK: KERNEL_XDP_SOCKETS 开关存在" || \
-            { echo "错误: 源码未定义 KERNEL_XDP_SOCKETS，需更新 REPO_BRANCH"; exit 1; }
-          echo "=== KERNEL_DEBUG_INFO_BTF 是否定义 ==="
-          grep -q "config KERNEL_DEBUG_INFO_BTF" config/Config-kernel.in && \
-            echo "OK: KERNEL_DEBUG_INFO_BTF 开关存在" || \
-            { echo "错误: 源码未定义 KERNEL_DEBUG_INFO_BTF"; exit 1; }
-          echo "=== daede feed 实际产出的包名 ==="
-          grep -rh "^PKG_NAME:=" feeds/daede/*/Makefile 2>/dev/null | sort -u
-          echo "=== ucode-mod-socket 是否存在 ==="
-          if grep -rq "Package/ucode-mod-socket" feeds/packages/lang/ucode/Makefile 2>/dev/null; then
-            echo "OK: ucode-mod-socket 在 packages/lang/ucode 中定义"
-          else
-            echo "WARN: packages/lang/ucode 中未找到 ucode-mod-socket"
-            echo "--- 全仓库搜索 ---"
-            grep -rn "ucode-mod-socket" feeds/ --include=Makefile 2>/dev/null | head -10
-            echo "--- ucode 目录下所有模块 ---"
-            grep -h "^define Package/ucode-mod" feeds/packages/lang/ucode/Makefile 2>/dev/null
+
+          echo "=== 1) config/Config-kernel.in 内核开关 ==="
+          grep -q "config KERNEL_XDP_SOCKETS" config/Config-kernel.in \
+            && echo "OK: KERNEL_XDP_SOCKETS 存在" \
+            || echo "WARN: 源码未定义 KERNEL_XDP_SOCKETS（需更新 REPO_BRANCH）"
+          grep -q "config KERNEL_DEBUG_INFO_BTF" config/Config-kernel.in \
+            && echo "OK: KERNEL_DEBUG_INFO_BTF 存在" \
+            || echo "WARN: 源码未定义 KERNEL_DEBUG_INFO_BTF"
+
+          echo "=== 2) daede feed 实际产出的包名 ==="
+          grep -rh "^PKG_NAME:=" feeds/daede/*/Makefile 2>/dev/null | sort -u || true
+
+          echo "=== 3) ucode-mod-socket 定位 ==="
+          # ucode 是 core 包，位于源码树 package/utils/ucode/，不在 packages feed 的 lang/ 下。
+          # 而且模块是用 $(eval $(call UcodeModule, socket, SOCKET_SUPPORT, ...)) 宏生成的，
+          # 所以 Makefile 里搜不到字面量 "Package/ucode-mod-socket"，要搜 UcodeModule 模板调用。
+          FOUND=""
+          for mk in package/utils/ucode/Makefile \
+                    feeds/packages/lang/ucode/Makefile \
+                    feeds/packages/utils/ucode/Makefile; do
+            if [ -f "$mk" ]; then
+              FOUND="$mk"
+              echo "ucode Makefile: $mk"
+              break
+            fi
+          done
+          if [ -z "$FOUND" ]; then
+            FOUND=$(find package feeds -maxdepth 4 -type f -path '*ucode/Makefile' 2>/dev/null | head -1)
+            echo "find 兜底定位到: ${FOUND:-（未找到任何 ucode Makefile）}"
           fi
+          if [ -n "$FOUND" ]; then
+            if grep -Eq "UcodeModule,[[:space:]]*\\\\?$|UcodeModule, *socket|call UcodeModule.*socket" "$FOUND"; then
+              echo "OK: ucode-mod-socket 由 UcodeModule 宏定义（SOCKET_SUPPORT）"
+            elif grep -q "ucode-mod-socket" "$FOUND"; then
+              echo "OK: ucode-mod-socket 直接定义"
+            else
+              echo "WARN: 该 ucode Makefile 未声明 socket 模块，可编译模块列表如下"
+              grep -E "UcodeModule|SOCKET_SUPPORT" "$FOUND" || true
+            fi
+            echo "--- 宏调用原文 ---"
+            grep -A2 "UcodeModule" "$FOUND" | grep -E "^[a-z]+,|SOCKET" | head -20 || true
+          fi
+
+          echo "=== 4) 结论 ==="
+          echo "ucode-mod-socket 是否存在，最终以 defconfig 后 .config 中该行是否存活为准"
+          echo "（Assert config 步骤会做权威判定，本步骤不阻断）"
+          true
 
       - name: Copy config
         run: |
