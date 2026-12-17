@@ -234,7 +234,9 @@ jobs:
           echo "第三方源码下载完成"
 
       # =====================================================
-      # 安装软件源并检查目录
+      # 安装第三方软件源
+      # 排除旧版 DAE / DAED LuCI 插件
+      # 保留 DAeDe 完整功能
       # =====================================================
 
       - name: Install third-party feeds
@@ -243,55 +245,23 @@ jobs:
           set -euo pipefail
           cd openwrt
 
-          # -----------------------------------------------
-          # 更新第三方 feeds
-          # -----------------------------------------------
-
           ./scripts/feeds update daede
           ./scripts/feeds update vantage
 
           # -----------------------------------------------
-          # 移除旧版 DAE / DAED LuCI 插件
-          # 这些插件依赖不存在的 dae-geoip / dae-geosite
+          # 清理旧版 LuCI 插件源码
           # -----------------------------------------------
 
           for pkg in luci-app-dae luci-app-daed; do
-
-            while IFS= read -r -d '' makefile; do
-              pkgdir="${makefile%/Makefile}"
-
-              echo "移除旧版软件包: ${pkgdir}"
-
-              rm -rf "$pkgdir"
-
-            done < <(
+            if [ -d feeds/luci ]; then
               find feeds/luci \
-                -type f \
-                -path "*/${pkg}/Makefile" \
-                -print0
-            )
-
-            # 清除可能存在的旧 feeds 链接
-            rm -rf "package/feeds/luci/${pkg}"
-
-          done
-
-          # -----------------------------------------------
-          # 确认旧版插件已经清除
-          # -----------------------------------------------
-
-          for pkg in luci-app-dae luci-app-daed; do
-
-            if find feeds/luci \
-              -type f \
-              -path "*/${pkg}/Makefile" \
-              | grep -q .; then
-
-              echo "错误：旧版插件 ${pkg} 仍然存在"
-              exit 1
-
+                -type d \
+                -name "$pkg" \
+                -prune \
+                -exec rm -rf {} +
             fi
 
+            rm -rf "package/feeds/luci/$pkg"
           done
 
           # -----------------------------------------------
@@ -301,12 +271,35 @@ jobs:
           ./scripts/feeds install -a
 
           # -----------------------------------------------
+          # 安装后再次清理旧版插件链接
+          # -----------------------------------------------
+
+          for pkg in luci-app-dae luci-app-daed; do
+            rm -rf "package/feeds/luci/$pkg"
+          done
+
+          # -----------------------------------------------
+          # 确认旧插件不存在
+          # -----------------------------------------------
+
+          for pkg in luci-app-dae luci-app-daed; do
+            if [ -e "package/feeds/luci/$pkg" ] || \
+               [ -L "package/feeds/luci/$pkg" ]; then
+              echo "错误：旧版插件仍然存在：$pkg"
+              exit 1
+            fi
+          done
+
+          # -----------------------------------------------
           # 检查 DAeDe
           # -----------------------------------------------
 
-          test -f package/daede-src/dae/Makefile
-          test -f package/daede-src/daed/Makefile
-          test -f package/daede-src/luci-app-daede/Makefile
+          for pkg in dae daed luci-app-daede; do
+            test -f "package/daede-src/$pkg/Makefile" || {
+              echo "DAeDe 软件包缺失：$pkg"
+              exit 1
+            }
+          done
 
           # -----------------------------------------------
           # 检查 Vantage
@@ -322,26 +315,21 @@ jobs:
           find package/mosdns \
             -type f -name Makefile | grep -q .
 
-          find package/v2ray-geodata \
-            -type f -name Makefile | grep -q .
-
           # -----------------------------------------------
-          # 检查 GeoIP / GeoSite
+          # 检查 GeoIP / GeoSite 软件包声明
           # -----------------------------------------------
 
-          test -f package/v2ray-geodata/Makefile || \
-            find package/v2ray-geodata \
-              -type f -name Makefile | grep -q .
+          grep -R -E \
+            '^[[:space:]]*Package/(v2ray-geoip|v2ray-geosite)' \
+            package/v2ray-geodata \
+            --include='Makefile' || {
+              echo "错误：未找到 v2ray-geoip / v2ray-geosite 包声明"
+              exit 1
+            }
 
-          # -----------------------------------------------
-          # 输出检查结果
-          # -----------------------------------------------
-
-          echo "第三方 feeds 安装成功"
-          echo "旧版 luci-app-dae 已排除"
-          echo "旧版 luci-app-daed 已排除"
-          echo "DAeDe / MosDNS / GeoData / Vantage 保留"
-
+          echo "第三方软件源检查完成"
+          echo "旧版 DAE / DAED LuCI 插件已排除"
+          echo "DAeDe / GeoIP / GeoSite / MosDNS / Vantage 保留"
       # =====================================================
       # 配置固件
       # =====================================================
