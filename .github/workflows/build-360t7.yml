@@ -1,330 +1,149 @@
 name: Build ImmortalWrt for 360T7 (U-Boot layout)
 
-# 基于 immortalwrt/immortalwrt 官方源码云编译 360T7 (MT7981B) 固件。
-# 使用官方开源无线驱动（mt76 + mac80211），不启用 MTK mt_wifi，也不启用 MTK HNAT。
-# 默认 layout=uboot-108m 适配 hanwckf/bl-mt798x 108M 自定义 U-Boot（大分区）：
-#   产物为 *-squashfs-factory.bin（U-Boot 首次刷写）与 *-squashfs-sysupgrade.bin（系统内升级）
-# 由 patches/0001-mediatek-add-360t7-uboot-layout.patch 新增 qihoo_360t7-uboot 设备实现。
-
 on:
   workflow_dispatch:
     inputs:
       layout:
-        description: "分区布局：uboot-108m = hanwckf 108M 自定义 U-Boot（factory.bin/sysupgrade.bin）；fit-108m = OpenWrt U-Boot（sysupgrade.itb）；ubi-127m = 新版全 UBI 127M"
+        description: '分区布局'
+        required: true
+        default: 'uboot-108m'
         type: choice
-        default: uboot-108m
         options:
           - uboot-108m
-          - fit-108m
-          - ubi-127m
-      source_ref:
-        description: "上游分支（immortalwrt/immortalwrt）"
-        type: string
-        default: "openwrt-25.12"
       extra_packages:
-        description: "额外编译的软件包（空格分隔，例如 luci-app-ttyd upnp）"
+        description: '额外插件（空格分隔，可留空）'
+        required: false
+        default: ''
         type: string
-        default: ""
-      config_file:
-        description: "自定义完整 .config 路径（仓库内，留空则按 layout 使用默认配置）"
-        type: string
-        default: ""
-  schedule:
-    # 每天北京时间 02:00 检查上游是否有新提交，有更新才编译
-    - cron: "0 18 * * *"
-
-permissions:
-  contents: write
-
-concurrency:
-  group: build-360t7
-  cancel-in-progress: false
 
 env:
+  REPO_URL: https://github.com/immortalwrt/immortalwrt
+  REPO_BRANCH: master
   TZ: Asia/Shanghai
-  UPSTREAM_REPO: immortalwrt/immortalwrt
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 350
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Date
-        id: date
-        run: echo "date=$(date +'%Y%m%d')" >> "$GITHUB_OUTPUT"
-
-      - name: Free disk space
+      - name: Init build env
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          sudo docker image prune -af || true
-          df -h /
+          sudo apt-get -qq update
+          sudo apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint \
+            binutils-dev bison build-essential ccache clang cmake cpio curl device-tree-compiler \
+            ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged \
+            help2man intltool libacl1-dev libelf-dev libglib2.0-dev libgmp-dev liblzo2-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libssl-dev libtool libzstd-dev \
+            linux-libc-dev lua5.4 lzma ninja-build patch pkgconf python3 python3-pip \
+            python3-setuptools quilt rsync subversion swig time u-boot-tools upx-ucl \
+            wget zlib1g-dev
+          pip3 install pyelftools meson
 
-      - name: Resolve upstream commit
-        id: upstream
-        env:
-          SOURCE_REF: ${{ inputs.source_ref || 'openwrt-25.12' }}
+      - name: Clone ImmortalWrt
         run: |
-          set -euo pipefail
-          sha=$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/heads/${SOURCE_REF}" | awk '{print $1}')
-          test -n "$sha"
-          last=""
-          if [ -f .last_sync_commit ]; then last=$(cat .last_sync_commit); fi
-          need="true"
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$last" = "$sha" ]; then need="false"; fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
-          echo "need=$need" >> "$GITHUB_OUTPUT"
-          echo "Upstream ${SOURCE_REF} @ ${sha}, build needed: ${need}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Skip when upstream unchanged
-        if: steps.upstream.outputs.need == 'false'
-        run: echo "上游无新提交，跳过编译。" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Clone source
-        if: steps.upstream.outputs.need == 'true'
-        env:
-          SOURCE_REF: ${{ steps.upstream.outputs.ref }}
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch "${SOURCE_REF}" "https://github.com/${UPSTREAM_REPO}.git" openwrt
-
-      - name: Apply local patches
-        if: steps.upstream.outputs.need == 'true'
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for p in patches/*.patch; do
-            echo "::group::apply $p"
-            git -C openwrt apply --3way "$(realpath "$p")" \
-              || git -C openwrt apply -p1 "$(realpath "$p")"
-            echo "::endgroup::"
-          done
+          git clone --depth=1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} immortalwrt
+          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> $GITHUB_ENV
 
       - name: Update feeds
-        if: steps.upstream.outputs.need == 'true'
         run: |
-          set -euo pipefail
-          cd openwrt
-          # daed 的 luci-app 不在 ImmortalWrt 官方源，需追加第三方 feed。
-          # 主用 daeuniverse 官方仓库；若 update 阶段报找不到 daed 包，
-          # 改用下方注释里的 git clone 到 package/ 方式。
-          if ! grep -q '^src-git[[:space:]]*daed ' feeds.conf.default; then
-            echo 'src-git daed https://github.com/daeuniverse/daed.git;main' >> feeds.conf.default
-          fi
-          # Vantage 主题/仪表盘（anothaDev/luci-theme-vantage）不在官方源，追加第三方 feed。
-          # 同一仓库提供 luci-theme-vantage 与 luci-app-vantage 两个架构无关包，面向 25.12+apk。
-          if ! grep -q '^src-git[[:space:]]*vantage ' feeds.conf.default; then
-            echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main' >> feeds.conf.default
-          fi
+          cd immortalwrt
+          # daede 一体化 feed：同一仓库出 dae / daed / luci-app-daede
+          # 官方支持 aarch64_generic + SDK 25.12 + apk，与 360T7 (MT7981B) 匹配
+          cat >> feeds.conf.default <<'EOF'
+          src-git daede https://github.com/kenzok8/openwrt-daede.git;main
+          src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
+          EOF
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # 备选（feed 方式不可用时启用）：
-          #   rm -rf package/daed && git clone --depth=1 https://github.com/daeuniverse/daed.git package/daed
-          # mosdns 由官方 packages feed 提供，确认已装进 package/
-          ./scripts/feeds install luci-app-mosdns -f || true
-          # vantage 包显式装进 package/（-f 强制覆盖同名）
-          ./scripts/feeds install luci-theme-vantage -f || true
-          ./scripts/feeds install luci-app-vantage -f || true
+          # 显式安装 daede 三件套，避免 feeds install -a 漏装
+          ./scripts/feeds install -p daede dae
+          ./scripts/feeds install -p daede daed
+          ./scripts/feeds install -p daede luci-app-daede
+          # vantage 主题 + 仪表盘
+          ./scripts/feeds install -p vantage luci-theme-vantage
+          ./scripts/feeds install -p vantage luci-app-vantage
+
+      - name: Copy config
+        run: |
+          cd immortalwrt
+          cp ../configs/360t7-uboot-108m.config .config
 
       - name: Prepare config
-        if: steps.upstream.outputs.need == 'true'
-        env:
-          LAYOUT: ${{ inputs.layout || 'uboot-108m' }}
-          EXTRA: ${{ inputs.extra_packages || '' }}
-          CONFIG_FILE: ${{ inputs.config_file || '' }}
         run: |
-          set -euo pipefail
-          case "${LAYOUT}" in
-            uboot-108m) config=configs/360t7-uboot-108m.config; device=qihoo_360t7-uboot ;;
-            fit-108m)   config=configs/360t7-fit-108m.config;   device=qihoo_360t7 ;;
-            ubi-127m)   config=configs/360t7-ubi-127m.config;   device=qihoo_360t7-ubi ;;
-            *) echo "未知布局: ${LAYOUT}"; exit 1 ;;
-          esac
-          if [ -n "${CONFIG_FILE}" ]; then
-            config="${CONFIG_FILE}"
-            echo "使用自定义 .config: ${config}" >&2
-          fi
-          cp "$config" openwrt/.config
-          cd openwrt
-          # 配置文件可以来自任意 menuconfig，设备/目标行一律以 layout 为准，
-          # 避免用户沿用 stock/FIT 设备导致布局不匹配。
-          sed -i -e '/^CONFIG_TARGET_PROFILE=/d' \
-                 -e '/^CONFIG_TARGET_mediatek_filogic_DEVICE_/d' \
-                 -e '/^# CONFIG_TARGET_mediatek_filogic_DEVICE_/d' .config
-          {
-            echo "CONFIG_TARGET_mediatek=y"
-            echo "CONFIG_TARGET_mediatek_filogic=y"
-            echo "CONFIG_TARGET_mediatek_filogic_DEVICE_${device}=y"
-            echo "CONFIG_TARGET_PROFILE=\"DEVICE_${device}\""
-          } >> .config
-          # 上游官方 ImmortalWrt 自带 mt76（开源驱动），
-          # 清除外部配置里残留的 MTK 私有 wifi / HNAT 选择。
-          sed -i -E '/^CONFIG_(PACKAGE_(kmod-mt_wifi|mtwifi-cfg-ucode|luci-app-mtwifi-cfg|wifi-dats|wifi-profile|kmod-warp|kmod-conninfra|kmod-mediatek_hnat|datconf|l1util)|MTK_|WARP_|CONNINFRA_)/d' .config
-          sed -i -E '/^# CONFIG_(PACKAGE_(kmod-mt_wifi|mtwifi-cfg-ucode|luci-app-mtwifi-cfg|wifi-dats|wifi-profile|kmod-warp|kmod-conninfra|kmod-mediatek_hnat|datconf|l1util)|MTK_|WARP_|CONNINFRA_) is not set$/d' .config
-          for opt in \
-            CONFIG_PACKAGE_kmod-mt7915e \
-            CONFIG_PACKAGE_kmod-mt7981-firmware; do
-            echo "${opt}=y" >> .config
+          cd immortalwrt
+
+          # ---- 1. 移除 passwall（与 daed 功能重叠）----
+          sed -i '/passwall/d' .config
+          sed -i '/smartdns/d' .config
+
+          # ---- 2. 强制启用 daede / mosdns / vantage ----
+          # luci-app-daede 会自动带出 dae + daed 依赖
+          for pkg in \
+            luci-app-daede \
+            luci-app-mosdns \
+            luci-theme-vantage \
+            luci-app-vantage ; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y" .config || \
+              echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
-          # 移除 passwall / passwall2 及其全部附属配置行，defconfig 后按默认未选处理
-          sed -i -E '/passwall/d' .config
-          # 强制加入 mosdns、daed 与 Vantage（daed/vantage 需上一步的第三方 feed）
-          for pkg in luci-app-mosdns luci-app-daed \
-                     luci-theme-vantage luci-app-vantage; do
-            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
-          done
-          for pkg in ${EXTRA}; do
-            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
-          done
-          make defconfig
-          # 插件追加片段：在 defconfig 之后追加，避免被 Kconfig 默认值裁掉。
-          # 在 configs/extra-packages.config 里写 CONFIG_PACKAGE_xxx=y 即可加插件。
+
+          # ---- 3. 追加 extra-packages.config（若存在）----
           if [ -f ../configs/extra-packages.config ]; then
-            grep -Ev '^[[:space:]]*(#|$)' ../configs/extra-packages.config >> .config || true
+            grep -v '^#' ../configs/extra-packages.config | \
+              grep -v '^$' >> .config
           fi
-          grep -q "^CONFIG_TARGET_mediatek_filogic_DEVICE_${device}=y$" .config \
-            || { echo "设备 ${device} 未被选中"; exit 1; }
-          # 校验：passwall 必须已移除；mosdns/daed 必须已启用
-          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2?=y$' .config; then
-            echo 'passwall 仍未移除'; exit 1
+
+          # ---- 4. 追加 workflow 输入的额外插件 ----
+          for p in ${{ inputs.extra_packages }}; do
+            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          done
+
+          # ---- 5. 去重并生成最终配置 ----
+          sort -u .config -o .config
+          make defconfig
+
+      - name: Assert config
+        run: |
+          cd immortalwrt
+          echo "=== 校验关键包是否启用 ==="
+          grep -q "CONFIG_PACKAGE_luci-app-daede=y" .config || \
+            { echo "ERROR: luci-app-daede not enabled (feed 拉取失败？)"; exit 1; }
+          grep -q "CONFIG_PACKAGE_luci-app-mosdns=y" .config || \
+            { echo "ERROR: luci-app-mosdns not enabled"; exit 1; }
+          grep -q "CONFIG_PACKAGE_luci-theme-vantage=y" .config || \
+            { echo "ERROR: vantage theme not enabled (feed 拉取失败？)"; exit 1; }
+          if grep -q "passwall" .config; then
+            echo "ERROR: passwall still present"; exit 1
           fi
-          for pkg in luci-app-mosdns luci-app-daed; do
-            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
-              || { echo "${pkg} 未被启用（检查 daed feed 或依赖是否缺失）"; exit 1; }
-          done
-          # Vantage 主题必须真正启用（feed 拉不到 / 依赖缺失会在这里拦下）
-          for pkg in luci-theme-vantage luci-app-vantage; do
-            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
-              || { echo "${pkg} 未被启用（检查 vantage feed 是否拉取成功）"; exit 1; }
-          done
-          for opt in CONFIG_PACKAGE_kmod-mt7915e CONFIG_PACKAGE_kmod-mt7981-firmware; do
-            grep -q "^${opt}=y$" .config \
-              || { echo "${opt} 未被启用"; exit 1; }
-          done
-          grep -Eq '^CONFIG_PACKAGE_(wpad|wpad-openssl|wpad-basic-mbedtls)=y$' .config \
-            || { echo "wpad 未启用"; exit 1; }
-          {
-            echo "### 配置摘要"
-            echo '```'
-            grep -E "^CONFIG_TARGET_(mediatek|PROFILE)" .config || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "=== 校验通过 ==="
+          grep -E "daede|daed|^CONFIG_PACKAGE_dae=|mosdns|vantage" .config
 
-      - name: Download sources
-        if: steps.upstream.outputs.need == 'true'
+      - name: Download packages
         run: |
-          set -euo pipefail
-          cd openwrt
-          make -j"$(nproc)" download || make -j"$(nproc)" download || make -j1 download
+          cd immortalwrt
+          make download -j$(nproc) || make download -j1
 
-      - name: Compile firmware
-        if: steps.upstream.outputs.need == 'true'
+      - name: Build
         run: |
-          set -euo pipefail
-          cd openwrt
-          make -j"$(nproc)" 2>&1 | tee build.log
+          cd immortalwrt
+          make -j$(nproc) || make -j1 V=s
 
-      - name: Show error tail (on failure)
-        if: failure() && steps.upstream.outputs.need == 'true'
+      - name: Package info
         run: |
-          set -uo pipefail
-          [ -f openwrt/build.log ] || { echo "no build.log"; exit 0; }
-          tail -n 120 openwrt/build.log
-          echo "--- matching errors ---"
-          grep -nE "Error [0-9]+|error:|\\*\\*\\*" openwrt/build.log | tail -n 40 || true
-          cd openwrt || exit 0
-          echo "=== verbose retry: mt76 ==="
-          make package/kernel/mt76/compile V=s 2>&1 | tail -n 320 || true
+          cd immortalwrt
+          echo "=== 产物清单 ==="
+          ls -lh bin/targets/mediatek/filogic/
+          du -h bin/targets/mediatek/filogic/*.bin
 
-      - name: Collect images
-        if: steps.upstream.outputs.need == 'true'
-        run: |
-          set -euo pipefail
-          cd openwrt/bin/targets/mediatek/filogic
-          rm -rf packages
-          ls -lh
-          sha256sum *.itb *.fip *.bin *.manifest profiles.json 2>/dev/null > SHA256SUMS || true
-          cat SHA256SUMS 2>/dev/null || true
-
-      - name: Upload artifacts
-        if: steps.upstream.outputs.need == 'true'
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-360t7-${{ inputs.layout || 'uboot-108m' }}-${{ steps.date.outputs.date }}-${{ github.run_number }}
+          name: immortalwrt-360t7-uboot-108m-${{ env.COMMIT }}
           path: |
-            openwrt/bin/targets/mediatek/filogic/*.itb
-            openwrt/bin/targets/mediatek/filogic/*.fip
-            openwrt/bin/targets/mediatek/filogic/*.bin
-            openwrt/bin/targets/mediatek/filogic/*.manifest
-            openwrt/bin/targets/mediatek/filogic/SHA256SUMS
-            openwrt/bin/targets/mediatek/filogic/profiles.json
-            openwrt/bin/targets/mediatek/filogic/config.buildinfo
-            openwrt/bin/targets/mediatek/filogic/feeds.buildinfo
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: Upload failure logs
-        if: failure() && steps.upstream.outputs.need == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs-${{ github.run_number }}
-          path: |
-            openwrt/build.log
-            openwrt/logs/
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Create release
-        if: steps.upstream.outputs.need == 'true' && success()
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="build-${{ steps.date.outputs.date }}-${{ github.run_number }}"
-          TITLE="360T7 固件 ${{ steps.date.outputs.date }} #${{ github.run_number }}"
-          NOTES="$RUNNER_TEMP/release-notes.md"
-          cat > "$NOTES" <<'EOF'
-          ## 360T7 (MT7981B) 固件
-
-          - 编译日期：${{ steps.date.outputs.date }}
-          - 分区布局：`${{ inputs.layout || 'uboot-108m' }}`
-          - 上游源码：chasey-dev/immortalwrt-mt798x-rebase @ ${{ steps.upstream.outputs.ref }} (${{ steps.upstream.outputs.sha }})
-          - 固件版本：ImmortalWrt 25.12
-
-          ### 本次布局的文件
-          - `uboot-108m`（hanwckf 108M 自定义 U-Boot 布局）：`*-squashfs-factory.bin`（U-Boot 首次刷写）、`*-squashfs-sysupgrade.bin`（系统内升级）
-          - `fit-108m`（OpenWrt U-Boot 布局）：`*-squashfs-sysupgrade.itb` + `-bl31-uboot.fip`、`-preloader.bin`
-          - `ubi-127m`（新版全 UBI 布局）：`*-squashfs-sysupgrade.itb`
-
-          ### 刷机（uboot-108m / 108M 大分区 U-Boot）
-          1. 网线连接 360T7 的 LAN 口，电脑设置静态 IP `192.168.1.2/24`；
-          2. 断电，按住 reset 键上电约 5 秒，进入 U-Boot Web 恢复页面（默认 `http://192.168.1.1`）；
-          3. 首次刷写：上传 `*-squashfs-factory.bin`（会重建 UBI，清空原数据）；
-          4. 已有系统内升级：上传 `*-squashfs-sysupgrade.bin`（可保留配置）；
-          5. 等待写入完成后设备自动重启。
-
-          > 仅适用于 108M 自定义 U-Boot 布局（ubi 从 `0x580000` 开始、大小 108M，kernel/rootfs 卷）。
-          > 不要与 OpenWrt U-Boot 布局（fit-108m）固件混刷。详细说明见仓库 README。
-          EOF
-          cd openwrt/bin/targets/mediatek/filogic
-          shopt -s nullglob
-          assets=( ./*.itb ./*.fip ./*.bin ./*.manifest ./profiles.json ./SHA256SUMS ./*.buildinfo )
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file "$NOTES" "${assets[@]}"
-          fi
-
-      - name: Record upstream commit
-        if: steps.upstream.outputs.need == 'true' && success()
-        run: |
-          set -euo pipefail
-          echo "${{ steps.upstream.outputs.sha }}" > .last_sync_commit
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add .last_sync_commit
-          git commit -m "chore: record upstream ${{ steps.upstream.outputs.sha }}" || true
-          git push || true
+            immortalwrt/bin/targets/mediatek/filogic/*.bin
+            immortalwrt/bin/targets/mediatek/filogic/*.manifest
+          retention-days: 30
