@@ -114,12 +114,20 @@ jobs:
           if ! grep -q '^src-git[[:space:]]*daed ' feeds.conf.default; then
             echo 'src-git daed https://github.com/daeuniverse/daed.git;main' >> feeds.conf.default
           fi
+          # Vantage 主题/仪表盘（anothaDev/luci-theme-vantage）不在官方源，追加第三方 feed。
+          # 同一仓库提供 luci-theme-vantage 与 luci-app-vantage 两个架构无关包，面向 25.12+apk。
+          if ! grep -q '^src-git[[:space:]]*vantage ' feeds.conf.default; then
+            echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main' >> feeds.conf.default
+          fi
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           # 备选（feed 方式不可用时启用）：
           #   rm -rf package/daed && git clone --depth=1 https://github.com/daeuniverse/daed.git package/daed
           # mosdns 由官方 packages feed 提供，确认已装进 package/
           ./scripts/feeds install luci-app-mosdns -f || true
+          # vantage 包显式装进 package/（-f 强制覆盖同名）
+          ./scripts/feeds install luci-theme-vantage -f || true
+          ./scripts/feeds install luci-app-vantage -f || true
 
       - name: Prepare config
         if: steps.upstream.outputs.need == 'true'
@@ -163,8 +171,9 @@ jobs:
           done
           # 移除 passwall / passwall2 及其全部附属配置行，defconfig 后按默认未选处理
           sed -i -E '/passwall/d' .config
-          # 强制加入 mosdns 与 daed（daed 需上一步的第三方 feed）
-          for pkg in luci-app-mosdns luci-app-daed; do
+          # 强制加入 mosdns、daed 与 Vantage（daed/vantage 需上一步的第三方 feed）
+          for pkg in luci-app-mosdns luci-app-daed \
+                     luci-theme-vantage luci-app-vantage; do
             echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
           for pkg in ${EXTRA}; do
@@ -185,6 +194,11 @@ jobs:
           for pkg in luci-app-mosdns luci-app-daed; do
             grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
               || { echo "${pkg} 未被启用（检查 daed feed 或依赖是否缺失）"; exit 1; }
+          done
+          # Vantage 主题必须真正启用（feed 拉不到 / 依赖缺失会在这里拦下）
+          for pkg in luci-theme-vantage luci-app-vantage; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
+              || { echo "${pkg} 未被启用（检查 vantage feed 是否拉取成功）"; exit 1; }
           done
           for opt in CONFIG_PACKAGE_kmod-mt7915e CONFIG_PACKAGE_kmod-mt7981-firmware; do
             grep -q "^${opt}=y$" .config \
