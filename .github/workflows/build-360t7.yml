@@ -243,13 +243,65 @@ jobs:
           set -euo pipefail
           cd openwrt
 
+          # -----------------------------------------------
+          # 更新第三方 feeds
+          # -----------------------------------------------
+
           ./scripts/feeds update daede
           ./scripts/feeds update vantage
+
+          # -----------------------------------------------
+          # 移除旧版 DAE / DAED LuCI 插件
+          # 这些插件依赖不存在的 dae-geoip / dae-geosite
+          # -----------------------------------------------
+
+          for pkg in luci-app-dae luci-app-daed; do
+
+            while IFS= read -r -d '' makefile; do
+              pkgdir="${makefile%/Makefile}"
+
+              echo "移除旧版软件包: ${pkgdir}"
+
+              rm -rf "$pkgdir"
+
+            done < <(
+              find feeds/luci \
+                -type f \
+                -path "*/${pkg}/Makefile" \
+                -print0
+            )
+
+            # 清除可能存在的旧 feeds 链接
+            rm -rf "package/feeds/luci/${pkg}"
+
+          done
+
+          # -----------------------------------------------
+          # 确认旧版插件已经清除
+          # -----------------------------------------------
+
+          for pkg in luci-app-dae luci-app-daed; do
+
+            if find feeds/luci \
+              -type f \
+              -path "*/${pkg}/Makefile" \
+              | grep -q .; then
+
+              echo "错误：旧版插件 ${pkg} 仍然存在"
+              exit 1
+
+            fi
+
+          done
+
+          # -----------------------------------------------
+          # 安装所有 feeds
+          # -----------------------------------------------
 
           ./scripts/feeds install -a
 
           # -----------------------------------------------
-          # DAeDe
+          # 检查 DAeDe
           # -----------------------------------------------
 
           test -f package/daede-src/dae/Makefile
@@ -257,23 +309,38 @@ jobs:
           test -f package/daede-src/luci-app-daede/Makefile
 
           # -----------------------------------------------
-          # Vantage
+          # 检查 Vantage
           # -----------------------------------------------
 
           test -f package/vantage-src/luci-theme-vantage/Makefile
           test -f package/vantage-src/luci-app-vantage/Makefile
 
           # -----------------------------------------------
-          # MosDNS
+          # 检查 MosDNS
           # -----------------------------------------------
 
-          find package/mosdns -type f -name Makefile \
-            | grep -q .
+          find package/mosdns \
+            -type f -name Makefile | grep -q .
 
-          find package/v2ray-geodata -type f -name Makefile \
-            | grep -q .
+          find package/v2ray-geodata \
+            -type f -name Makefile | grep -q .
 
-          echo "第三方软件包目录检查通过"
+          # -----------------------------------------------
+          # 检查 GeoIP / GeoSite
+          # -----------------------------------------------
+
+          test -f package/v2ray-geodata/Makefile || \
+            find package/v2ray-geodata \
+              -type f -name Makefile | grep -q .
+
+          # -----------------------------------------------
+          # 输出检查结果
+          # -----------------------------------------------
+
+          echo "第三方 feeds 安装成功"
+          echo "旧版 luci-app-dae 已排除"
+          echo "旧版 luci-app-daed 已排除"
+          echo "DAeDe / MosDNS / GeoData / Vantage 保留"
 
       # =====================================================
       # 配置固件
