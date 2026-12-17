@@ -1,3 +1,4 @@
+
 name: Build ImmortalWrt for 360T7 (U-Boot layout)
 
 on:
@@ -33,194 +34,358 @@ jobs:
       - name: Init build env
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint \
-            binutils-dev bison build-essential ccache clang cmake cpio curl device-tree-compiler \
-            ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged \
-            help2man intltool libacl1-dev libelf-dev libglib2.0-dev libgmp-dev liblzo2-dev \
-            libmpc-dev libmpfr-dev libncurses-dev libssl-dev libtool libzstd-dev \
-            linux-libc-dev lua5.4 lzma ninja-build patch pkgconf python3 python3-pip \
-            python3-setuptools quilt rsync subversion swig time u-boot-tools upx-ucl \
-            wget zlib1g-dev
+          sudo apt-get -qq install -y \
+            ack antlr3 asciidoc autoconf automake autopoint \
+            binutils-dev bison build-essential ccache clang cmake cpio curl \
+            device-tree-compiler dwarves ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            libacl1-dev libelf-dev libglib2.0-dev libgmp-dev liblzo2-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libssl-dev libtool \
+            libzstd-dev linux-libc-dev lua5.4 lzma ninja-build patch \
+            pkgconf python3 python3-pip python3-setuptools quilt rsync \
+            subversion swig time u-boot-tools upx-ucl wget zlib1g-dev
+
           pip3 install pyelftools meson
 
       - name: Clone ImmortalWrt
         run: |
-          git clone --depth=1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} immortalwrt
-          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> $GITHUB_ENV
+          git clone --depth=1 -b "${REPO_BRANCH}" \
+            "${REPO_URL}" immortalwrt
+
+          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      # ==================================================
+      # Feeds
+      # ==================================================
 
       - name: Update feeds
         run: |
           cd immortalwrt
+
           cat >> feeds.conf.default <<'EOF'
           src-git daede https://github.com/kenzok8/openwrt-daede.git;main
           src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
           EOF
+
           ./scripts/feeds update -a
-          # 只装需要的 core feed，不要 -a
+
+          # 移除原有 mosdns / v2ray-geodata 冲突包
+          echo "=== 清理原有 MosDNS 软件包 ==="
+
+          find package feeds -type f -name Makefile \
+            -exec grep -lE \
+            '^[[:space:]]*PKG_NAME[[:space:]]*:?=[[:space:]]*(mosdns|v2ray-geodata)[[:space:]]*$' \
+            {} + 2>/dev/null | while read -r file; do
+              echo "REMOVE: $file"
+              rm -f "$file"
+            done
+
+          # 添加 MosDNS v5 官方推荐源码
+          git clone --depth=1 -b v5 \
+            https://github.com/sbwml/luci-app-mosdns \
+            package/mosdns
+
+          git clone --depth=1 \
+            https://github.com/sbwml/v2ray-geodata \
+            package/v2ray-geodata
+
+          # 安装基础 feeds
           ./scripts/feeds install -a -p packages
           ./scripts/feeds install -a -p luci
           ./scripts/feeds install -a -p routing
           ./scripts/feeds install -a -p telephony
-          ./scripts/feeds install -p daede dae
-          ./scripts/feeds install -p daede daed
-          ./scripts/feeds install -p daede luci-app-daede
-          ./scripts/feeds install -p vantage luci-theme-vantage
-          ./scripts/feeds install -p vantage luci-app-vantage
 
-      # 这一步只做「信息采集」，不再决定成败：
-      # 上一版在这里挂掉是因为 grep 了一个不存在的文件路径（exit 2），
-      # 与配置本身无关。真正的成败判定全部交给后面的 Assert config。
+          # 安装 DAED 组件
+          for pkg in dae daed luci-app-daede; do
+            if find feeds/daede -type f -path "*/${pkg}/Makefile" \
+                | grep -q .; then
+              echo "INSTALL: $pkg"
+              ./scripts/feeds install -p daede "$pkg"
+            else
+              echo "OPTIONAL MISSING: $pkg"
+            fi
+          done
+
+          # 安装 Vantage 组件
+          for pkg in luci-theme-vantage luci-app-vantage; do
+            if find feeds/vantage -type f -path "*/${pkg}/Makefile" \
+                | grep -q .; then
+              echo "INSTALL: $pkg"
+              ./scripts/feeds install -p vantage "$pkg"
+            else
+              echo "OPTIONAL MISSING: $pkg"
+            fi
+          done
+
+          # 确认 MosDNS 源码
+          test -f package/mosdns/luci-app-mosdns/Makefile
+          test -f package/v2ray-geodata/Makefile
+
+          echo "OK: MosDNS v5 source installed"
+
+      # ==================================================
+      # Kernel diagnostics
+      # ==================================================
+
       - name: Check kernel switches (XDP/BTF)
         run: |
           cd immortalwrt
 
-          echo "=== 1) config/Config-kernel.in 内核开关 ==="
-          grep -q "config KERNEL_XDP_SOCKETS" config/Config-kernel.in \
-            && echo "OK: KERNEL_XDP_SOCKETS 存在" \
-            || echo "WARN: 源码未定义 KERNEL_XDP_SOCKETS（需更新 REPO_BRANCH）"
-          grep -q "config KERNEL_DEBUG_INFO_BTF" config/Config-kernel.in \
-            && echo "OK: KERNEL_DEBUG_INFO_BTF 存在" \
-            || echo "WARN: 源码未定义 KERNEL_DEBUG_INFO_BTF"
+          echo "=== Kernel config ==="
 
-          echo "=== 2) daede feed 实际产出的包名 ==="
-          grep -rh "^PKG_NAME:=" feeds/daede/*/Makefile 2>/dev/null | sort -u || true
+          for symbol in \
+            KERNEL_XDP_SOCKETS \
+            KERNEL_BPF_SYSCALL \
+            KERNEL_DEBUG_INFO \
+            KERNEL_DEBUG_INFO_BTF; do
 
-          echo "=== 3) ucode-mod-socket 定位 ==="
-          # ucode 是 core 包，位于源码树 package/utils/ucode/，不在 packages feed 的 lang/ 下。
-          # 而且模块是用 $(eval $(call UcodeModule, socket, SOCKET_SUPPORT, ...)) 宏生成的，
-          # 所以 Makefile 里搜不到字面量 "Package/ucode-mod-socket"，要搜 UcodeModule 模板调用。
-          FOUND=""
-          for mk in package/utils/ucode/Makefile \
-                    feeds/packages/lang/ucode/Makefile \
-                    feeds/packages/utils/ucode/Makefile; do
-            if [ -f "$mk" ]; then
-              FOUND="$mk"
-              echo "ucode Makefile: $mk"
-              break
+            if grep -q "config ${symbol}" config/Config-kernel.in; then
+              echo "OK: ${symbol}"
+            else
+              echo "WARN: ${symbol} not found"
             fi
           done
-          if [ -z "$FOUND" ]; then
-            FOUND=$(find package feeds -maxdepth 4 -type f -path '*ucode/Makefile' 2>/dev/null | head -1)
-            echo "find 兜底定位到: ${FOUND:-（未找到任何 ucode Makefile）}"
-          fi
-          if [ -n "$FOUND" ]; then
-            if grep -Eq "UcodeModule,[[:space:]]*\\\\?$|UcodeModule, *socket|call UcodeModule.*socket" "$FOUND"; then
-              echo "OK: ucode-mod-socket 由 UcodeModule 宏定义（SOCKET_SUPPORT）"
-            elif grep -q "ucode-mod-socket" "$FOUND"; then
-              echo "OK: ucode-mod-socket 直接定义"
-            else
-              echo "WARN: 该 ucode Makefile 未声明 socket 模块，可编译模块列表如下"
-              grep -E "UcodeModule|SOCKET_SUPPORT" "$FOUND" || true
-            fi
-            echo "--- 宏调用原文 ---"
-            grep -A2 "UcodeModule" "$FOUND" | grep -E "^[a-z]+,|SOCKET" | head -20 || true
-          fi
 
-          echo "=== 4) 结论 ==="
-          echo "ucode-mod-socket 是否存在，最终以 defconfig 后 .config 中该行是否存活为准"
-          echo "（Assert config 步骤会做权威判定，本步骤不阻断）"
-          true
+          echo "=== DAED packages ==="
+
+          find feeds/daede -name Makefile -print 2>/dev/null
+
+          echo "=== ucode socket module ==="
+
+          find package feeds -path '*/ucode/Makefile' -print 2>/dev/null
+
+          echo "Kernel inspection completed"
+
+      # ==================================================
+      # Config
+      # ==================================================
 
       - name: Copy config
         run: |
           cd immortalwrt
+
+          test -f ../configs/360t7-uboot-108m.config
+
           cp ../configs/360t7-uboot-108m.config .config
 
       - name: Prepare config
+        env:
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
         run: |
           cd immortalwrt
 
-          # ---- 1. 移除 passwall / smartdns ----
+          # 1. 移除不需要的软件包
           sed -i '/passwall/d' .config
           sed -i '/smartdns/d' .config
 
-          # ---- 2. 内核开关：XDP + BTF（必须在 make defconfig 之前）----
-          # BTF 在 Linux Kconfig 里有硬前置依赖，缺任一项都会被静默丢弃
+          # 2. 内核 XDP + BTF
           cat >> .config <<'EOF'
+
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_KERNEL_BPF_SYSCALL=y
           CONFIG_KERNEL_DEBUG_INFO=y
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
-          # 以下三项会压制 BTF，必须显式关闭
+
           # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           # CONFIG_KERNEL_DEBUG_INFO_SPLIT is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
           EOF
 
-          # ---- 3. 强制启用 daede / mosdns / vantage ----
-          for pkg in \
-            luci-app-daede \
-            ucode-mod-socket \
-            luci-app-mosdns \
-            luci-theme-vantage \
-            luci-app-vantage ; do
-            grep -q "^CONFIG_PACKAGE_${pkg}=y" .config || \
-              echo "CONFIG_PACKAGE_${pkg}=y" >> .config
-          done
+          # 3. 强制启用需要的软件包
+          enable_package() {
+            pkg="$1"
 
-          # ---- 4. 显式排除 vmlinux-btf（几十 MB，108M 分区装不下）----
-          sed -i '/CONFIG_PACKAGE_vmlinux-btf/d' .config
+            # 清理同名旧配置，避免重复定义
+            sed -i \
+              -e "/^CONFIG_PACKAGE_${pkg}=/d" \
+              -e "/^# CONFIG_PACKAGE_${pkg} is not set$/d" \
+              .config
 
-          # ---- 5. 追加 extra-packages.config（若存在）----
+            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+            echo "ENABLE: ${pkg}"
+          }
+
+          # DAED
+          enable_package daed
+          enable_package luci-app-daede
+
+          # ucode socket
+          enable_package ucode-mod-socket
+
+          # MosDNS
+          enable_package mosdns
+          enable_package luci-app-mosdns
+          enable_package v2ray-geodata
+
+          # Vantage
+          enable_package luci-theme-vantage
+          enable_package luci-app-vantage
+
+          # 4. 不编译独立 vmlinux-btf
+          sed -i '/CONFIG_PACKAGE_vmlinux-btf=/d' .config
+
+          # 5. 额外插件配置文件
           if [ -f ../configs/extra-packages.config ]; then
-            grep -v '^#' ../configs/extra-packages.config | \
-              grep -v '^$' >> .config
+            while IFS= read -r line; do
+              case "$line" in
+                ""|\#*) continue ;;
+              esac
+
+              pkg="${line#CONFIG_PACKAGE_}"
+              pkg="${pkg%%=*}"
+
+              if [[ "$pkg" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
+                enable_package "$pkg"
+              fi
+            done < ../configs/extra-packages.config
           fi
 
-          # ---- 6. 追加 workflow 输入的额外插件 ----
-          for p in ${{ inputs.extra_packages }}; do
-            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          # 6. Workflow 输入的额外插件
+          read -r -a EXTRA_ARRAY <<< "$EXTRA_PACKAGES"
+
+          for pkg in "${EXTRA_ARRAY[@]}"; do
+            if [[ "$pkg" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
+              enable_package "$pkg"
+            else
+              echo "INVALID PACKAGE NAME: $pkg"
+              exit 1
+            fi
           done
 
-          # ---- 7. 去重并生成最终配置 ----
-          sort -u .config -o .config
+          # 7. 生成最终配置
           make defconfig
-          
+
+          echo "=== Final package config ==="
+
+          grep -E \
+            'CONFIG_PACKAGE_(dae|daed|luci-app-daede|ucode-mod-socket|mosdns|luci-app-mosdns|v2ray-geodata|luci-theme-vantage|luci-app-vantage)=y' \
+            .config || true
+
+      # ==================================================
+      # DAED diagnostics
+      # ==================================================
+
       - name: Diagnose dae deps
         run: |
           cd immortalwrt
-          echo "=== dae Makefile 全文 ==="
-          cat feeds/daede/*/dae/Makefile 2>/dev/null || \
-            find feeds/daede -path "*dae/Makefile" -exec cat {} \;
-          echo ""
-          echo "=== daed Makefile 全文 ==="
-          find feeds/daede -path "*daed/Makefile" -exec cat {} \;
-          echo ""
-          echo "=== .config 中相关内核符号 ==="
-          grep -E "XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL|CONFIG_HAS_" .config | head -20
-          echo ""
-          echo "=== defconfig 后 dae 相关行 ==="
-          grep -iE "dae|ucode-mod-socket" .config
-          true
-          
-      - name: Assert config
-        run: |
-          cd immortalwrt
-          for p in dae daed luci-app-daede ucode-mod-socket luci-app-mosdns luci-theme-vantage; do
+
+          echo "=== dae Makefile ==="
+
+          find feeds/daede -path '*/dae/Makefile' \
+            -exec cat {} \; 2>/dev/null || true
+
+          echo "=== daed Makefile ==="
+
+          find feeds/daede -path '*/daed/Makefile' \
+            -exec cat {} \; 2>/dev/null || true
+
+          echo "=== Kernel config ==="
+
+          grep -E \
+            'XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL|DEBUG_INFO=' \
+            .config || true
+
+          echo "=== DAED package status ==="
+
+          for p in dae daed luci-app-daede; do
             if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
               echo "OK: $p"
             else
-              echo "MISSING: $p"
+              echo "OPTIONAL MISSING: $p"
             fi
           done
+
           true
+
+      # ==================================================
+      # Assert config
+      # ==================================================
+
+      - name: Assert config
+        run: |
+          cd immortalwrt
+
+          echo "=== Required packages ==="
+
+          REQUIRED_PACKAGES=(
+            daed
+            luci-app-daede
+            ucode-mod-socket
+            mosdns
+            luci-app-mosdns
+            v2ray-geodata
+            luci-theme-vantage
+            luci-app-vantage
+          )
+
+          FAILED=0
+
+          for p in "${REQUIRED_PACKAGES[@]}"; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
+              echo "OK: $p"
+            else
+              echo "MISSING REQUIRED: $p"
+              FAILED=1
+            fi
+          done
+
+          # dae 是可选内核代理核心
+          if grep -q '^CONFIG_PACKAGE_dae=y' .config; then
+            echo "OK: dae"
+          else
+            echo "OPTIONAL: dae 未启用，继续使用 daed"
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "ERROR: Required package configuration failed"
+            exit 1
+          fi
+
+          echo "All required packages passed"
+
+      # ==================================================
+      # Download
+      # ==================================================
 
       - name: Download packages
         run: |
           cd immortalwrt
-          make download -j$(nproc) || make download -j1
+
+          make download -j"$(nproc)" || make download -j1
+
+      # ==================================================
+      # Build
+      # ==================================================
 
       - name: Build
         run: |
           cd immortalwrt
-          make -j$(nproc) || make -j1 V=s
+
+          make -j"$(nproc)" || make -j1 V=s
+
+      # ==================================================
+      # Package info
+      # ==================================================
 
       - name: Package info
         run: |
           cd immortalwrt
-          echo "=== 产物清单 ==="
+
+          echo "=== Firmware artifacts ==="
+
           ls -lh bin/targets/mediatek/filogic/
+
+          echo "=== BIN sizes ==="
+
           du -h bin/targets/mediatek/filogic/*.bin
+
+          echo "=== Manifest ==="
+
+          ls -lh bin/targets/mediatek/filogic/*.manifest
+
+      # ==================================================
+      # Upload
+      # ==================================================
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -229,4 +394,5 @@ jobs:
           path: |
             immortalwrt/bin/targets/mediatek/filogic/*.bin
             immortalwrt/bin/targets/mediatek/filogic/*.manifest
+          if-no-files-found: error
           retention-days: 30
