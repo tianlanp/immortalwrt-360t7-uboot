@@ -112,19 +112,29 @@ jobs:
 
       # =====================================================
       # 下载 ImmortalWrt 源码
+      # 固定到前面检查过的 SHA
       # =====================================================
 
       - name: Clone source
         if: steps.upstream.outputs.need == 'true'
         env:
-          SOURCE_REF: ${{ steps.upstream.outputs.ref }}
+          SOURCE_SHA: ${{ steps.upstream.outputs.sha }}
         run: |
           set -euo pipefail
 
-          git clone --depth 1 \
-            --branch "${SOURCE_REF}" \
-            "https://github.com/${UPSTREAM_REPO}.git" \
-            openwrt
+          mkdir openwrt
+          cd openwrt
+
+          git init
+          git remote add origin \
+            "https://github.com/${UPSTREAM_REPO}.git"
+
+          git fetch --depth=1 origin "${SOURCE_SHA}"
+          git checkout --detach FETCH_HEAD
+
+          test "$(git rev-parse HEAD)" = "${SOURCE_SHA}"
+
+          echo "源码提交已固定: ${SOURCE_SHA}"
 
       # =====================================================
       # 应用 360T7 本地补丁
@@ -168,7 +178,7 @@ jobs:
           cd openwrt
 
           # -----------------------------------------------
-          # MosDNS v5：清理原有同名软件包
+          # 清理旧版 MosDNS / GeoData 软件包
           # -----------------------------------------------
 
           find feeds package -type f -name Makefile \
@@ -178,16 +188,23 @@ jobs:
               -o -path '*/v2ray-geodata/Makefile' \
             \) -delete
 
+          rm -rf feeds/packages/net/v2ray-geodata
           rm -rf package/mosdns
           rm -rf package/v2ray-geodata
 
+          # -----------------------------------------------
           # MosDNS v5
+          # -----------------------------------------------
+
           git clone --depth 1 \
             --branch v5 \
             https://github.com/sbwml/luci-app-mosdns.git \
             package/mosdns
 
+          # -----------------------------------------------
           # GeoData
+          # -----------------------------------------------
+
           git clone --depth 1 \
             https://github.com/sbwml/v2ray-geodata.git \
             package/v2ray-geodata
@@ -231,19 +248,30 @@ jobs:
 
           ./scripts/feeds install -a
 
+          # -----------------------------------------------
           # DAeDe
+          # -----------------------------------------------
+
           test -f package/daede-src/dae/Makefile
           test -f package/daede-src/daed/Makefile
           test -f package/daede-src/luci-app-daede/Makefile
 
+          # -----------------------------------------------
           # Vantage
+          # -----------------------------------------------
+
           test -f package/vantage-src/luci-theme-vantage/Makefile
           test -f package/vantage-src/luci-app-vantage/Makefile
 
+          # -----------------------------------------------
           # MosDNS
-          test -f package/mosdns/mosdns/Makefile
-          test -f package/mosdns/luci-app-mosdns/Makefile
-          test -f package/v2ray-geodata/Makefile
+          # -----------------------------------------------
+
+          find package/mosdns -type f -name Makefile \
+            | grep -q .
+
+          find package/v2ray-geodata -type f -name Makefile \
+            | grep -q .
 
           echo "第三方软件包目录检查通过"
 
@@ -284,6 +312,8 @@ jobs:
             echo "使用自定义配置: ${config}"
           fi
 
+          test -f "$config"
+
           cp "$config" openwrt/.config
           cd openwrt
 
@@ -301,7 +331,10 @@ jobs:
             echo "CONFIG_TARGET_PROFILE=\"DEVICE_${device}\""
           } >> .config
 
+          # -----------------------------------------------
           # 清除 MTK 私有无线驱动和 HNAT
+          # -----------------------------------------------
+
           sed -i -E \
             '/^CONFIG_(PACKAGE_(kmod-mt_wifi|mtwifi-cfg-ucode|luci-app-mtwifi-cfg|wifi-dats|wifi-profile|kmod-warp|kmod-conninfra|kmod-mediatek_hnat|datconf|l1util)|MTK_|WARP_|CONNINFRA_)/d' \
             .config
@@ -310,38 +343,49 @@ jobs:
             '/^# CONFIG_(PACKAGE_(kmod-mt_wifi|mtwifi-cfg-ucode|luci-app-mtwifi-cfg|wifi-dats|wifi-profile|kmod-warp|kmod-conninfra|kmod-mediatek_hnat|datconf|l1util)|MTK_|WARP_|CONNINFRA_) is not set$/d' \
             .config
 
+          # -----------------------------------------------
           # MT76 开源无线驱动
+          # -----------------------------------------------
+
           echo "CONFIG_PACKAGE_kmod-mt7915e=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7981-firmware=y" >> .config
 
-          # DAeDe 所需的内核 BTF / eBPF 配置
+          # -----------------------------------------------
+          # DAeDe：BTF / XDP 内核配置
+          # -----------------------------------------------
+
           cat >> .config <<'EOF'
-          CONFIG_DEVEL=y
           CONFIG_KERNEL_DEBUG_INFO=y
           CONFIG_KERNEL_DEBUG_INFO_REDUCED=n
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
-          CONFIG_KERNEL_CGROUPS=y
-          CONFIG_KERNEL_CGROUP_BPF=y
-          CONFIG_KERNEL_BPF_EVENTS=y
           CONFIG_KERNEL_XDP_SOCKETS=y
-          CONFIG_BPF_TOOLCHAIN_HOST=y
           EOF
 
+          # -----------------------------------------------
           # 用户手动输入的软件包
+          # -----------------------------------------------
+
           for pkg in ${EXTRA}; do
             echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
 
-          # 加载额外软件包配置
+          # -----------------------------------------------
+          # 加载 extra-packages.config
+          # 必须在 make defconfig 之前
+          # -----------------------------------------------
+
           if [ -f ../configs/extra-packages.config ]; then
             grep -Ev '^[[:space:]]*(#|$)' \
               ../configs/extra-packages.config >> .config || true
           fi
 
-          # 解析依赖
+          # 解析软件包依赖
           make defconfig
 
+          # -----------------------------------------------
           # 检查设备
+          # -----------------------------------------------
+
           grep -q \
             "^CONFIG_TARGET_mediatek_filogic_DEVICE_${device}=y$" \
             .config || {
@@ -349,17 +393,38 @@ jobs:
               exit 1
             }
 
+          # -----------------------------------------------
           # 检查 MT76
+          # -----------------------------------------------
+
           for opt in \
             CONFIG_PACKAGE_kmod-mt7915e \
             CONFIG_PACKAGE_kmod-mt7981-firmware; do
+
             grep -q "^${opt}=y$" .config || {
               echo "${opt} 未启用"
               exit 1
             }
           done
 
+          # -----------------------------------------------
+          # 检查 DAeDe 内核配置
+          # -----------------------------------------------
+
+          for opt in \
+            CONFIG_KERNEL_DEBUG_INFO_BTF \
+            CONFIG_KERNEL_XDP_SOCKETS; do
+
+            grep -q "^${opt}=y$" .config || {
+              echo "DAeDe 内核配置缺失: ${opt}"
+              exit 1
+            }
+          done
+
+          # -----------------------------------------------
           # 检查无线认证组件
+          # -----------------------------------------------
+
           grep -Eq \
             '^CONFIG_PACKAGE_(wpad|wpad-openssl|wpad-basic-mbedtls)=y$' \
             .config || {
@@ -367,7 +432,10 @@ jobs:
               exit 1
             }
 
+          # -----------------------------------------------
           # 检查必需软件包
+          # -----------------------------------------------
+
           required_packages="
           luci-app-smartdns
           mosdns
@@ -389,12 +457,15 @@ jobs:
             fi
           done
 
+          # -----------------------------------------------
           # 输出配置摘要
+          # -----------------------------------------------
+
           {
             echo "### 设备与软件包配置摘要"
             echo '```'
             grep -E \
-              '^(CONFIG_TARGET_(mediatek|PROFILE)|CONFIG_PACKAGE_(luci-app-smartdns|mosdns|luci-app-mosdns|v2ray-geoip|v2ray-geosite|daed|luci-app-daede|luci-theme-vantage|luci-app-vantage))' \
+              '^(CONFIG_TARGET_(mediatek|PROFILE)|CONFIG_KERNEL_(DEBUG_INFO_BTF|XDP_SOCKETS)|CONFIG_PACKAGE_(luci-app-smartdns|mosdns|luci-app-mosdns|v2ray-geoip|v2ray-geosite|daed|luci-app-daede|luci-theme-vantage|luci-app-vantage))' \
               .config || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
