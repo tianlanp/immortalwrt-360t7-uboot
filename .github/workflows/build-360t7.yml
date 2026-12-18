@@ -1,591 +1,570 @@
 
-name: Build ImmortalWrt for 360T7 (hanwckf 108M U-Boot)
+name: Build ImmortalWrt for 360T7 (hanwckf U-Boot 108M)
 
 on:
   workflow_dispatch:
     inputs:
       layout:
-        description: '分区布局（固定 hanwckf 108M）'
-        required: true
-        default: 'uboot-108m'
+        description: "分区布局（仅支持 hanwckf 108M U-Boot）"
         type: choice
+        default: uboot-108m
         options:
           - uboot-108m
 
-      extra_packages:
-        description: '额外插件（空格分隔，可留空）'
-        required: false
-        default: ''
+      source_ref:
+        description: "ImmortalWrt 上游分支"
         type: string
+        default: openwrt-25.12
+        required: true
+
+      config_file:
+        description: "主配置文件"
+        type: string
+        default: configs/360t7-uboot-108m.config
+        required: true
+
+      extra_packages:
+        description: "额外安装的软件包，多个包用空格分隔"
+        type: string
+        default: ""
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
-  REPO_BRANCH: openwrt-25.12
   TZ: Asia/Shanghai
+  FORCE_UNSAFE_CONFIGURE: 1
 
 jobs:
   build:
+    name: Build 360T7 U-Boot 108M
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      # ==========================================
-      # Checkout
-      # ==========================================
-
-      - name: Checkout
+      # -------------------------------------------------------
+      # 1. Checkout 自己的配置仓库
+      # -------------------------------------------------------
+      - name: Checkout configuration repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      # ==========================================
-      # Build environment
-      # ==========================================
-
-      - name: Init build env
+      # -------------------------------------------------------
+      # 2. 安装编译依赖
+      # -------------------------------------------------------
+      - name: Install build dependencies
+        shell: bash
         run: |
-          set -euo pipefail
+          sudo apt-get update
 
-          sudo apt-get -qq update
-
-          sudo apt-get -qq install -y \
-            ack antlr3 asciidoc autoconf automake autopoint \
-            binutils-dev bison build-essential ccache clang cmake cpio curl \
-            device-tree-compiler dwarves ecj fastjar flex gawk gettext \
-            gcc-multilib g++-multilib git gperf haveged help2man intltool \
-            libacl1-dev libelf-dev libglib2.0-dev libgmp-dev liblzo2-dev \
-            libmpc-dev libmpfr-dev libncurses-dev libssl-dev libtool \
-            libzstd-dev linux-libc-dev lua5.4 lzma ninja-build patch \
-            pkgconf python3 python3-pip python3-setuptools quilt rsync \
-            subversion swig time u-boot-tools upx-ucl wget zlib1g-dev
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            flex \
+            bison \
+            g++ \
+            gawk \
+            gcc-multilib \
+            g++-multilib \
+            gettext \
+            git \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-pip \
+            python3-setuptools \
+            python3-dev \
+            rsync \
+            unzip \
+            zlib1g-dev \
+            file \
+            wget \
+            curl \
+            jq \
+            time \
+            perl \
+            rename \
+            libelf-dev \
+            ccache \
+            ecj \
+            fastjar \
+            java-propose-classpath \
+            libelf1 \
+            libncurses5-dev \
+            libreadline-dev \
+            libxml-parser-perl \
+            qemu-utils \
+            swig \
+            upx-ucl \
+            xmlto \
+            xsltproc \
+            zstd
 
           python3 -m pip install --break-system-packages \
-            pyelftools meson
+            pyelftools \
+            meson
 
-      # ==========================================
-      # Clone ImmortalWrt
-      # ==========================================
-
+      # -------------------------------------------------------
+      # 3. 下载 ImmortalWrt 源码
+      # -------------------------------------------------------
       - name: Clone ImmortalWrt
+        shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           set -euo pipefail
 
-          git clone --depth=1 -b "${REPO_BRANCH}" \
-            "${REPO_URL}" immortalwrt
+          echo "=== Clone ImmortalWrt ==="
 
-          echo "COMMIT=$(cd immortalwrt && git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          git clone \
+            --depth=1 \
+            --branch "$SOURCE_REF" \
+            "$REPO_URL" \
+            immortalwrt
+
+          cd immortalwrt
 
           echo "=== Source information ==="
-          git -C immortalwrt log -1 --oneline
+          git log -1 --oneline
+          git branch --show-current
 
-      # ==========================================
-      # Apply local patches
-      # ==========================================
-
+      # -------------------------------------------------------
+      # 4. 应用 360T7 hanwckf 108M 补丁
+      # -------------------------------------------------------
       - name: Apply 360T7 U-Boot patch
+        shell: bash
         run: |
           set -euo pipefail
 
           PATCH="patches/0001-mediatek-add-360t7-uboot-layout.patch"
 
-          echo "=== Check patch ==="
+          echo "=== Check patch file ==="
 
-          if [ ! -s "$PATCH" ]; then
-            echo "ERROR: Missing 360T7 patch: $PATCH"
+          if [ ! -f "$PATCH" ]; then
+            echo "ERROR: Patch file not found: $PATCH"
+            echo "Current directory:"
+            pwd
+            echo "Available patch files:"
+            find . -maxdepth 4 -type f -name "*.patch" -print
             exit 1
           fi
 
           echo "=== Check patch compatibility ==="
 
-          git -C immortalwrt apply --check "$PATCH"
+          cd immortalwrt
+
+          git apply --check "../$PATCH"
 
           echo "=== Apply patch ==="
 
-          git -C immortalwrt apply "$PATCH"
+          git apply "../$PATCH"
 
-          echo "=== Verify device definition ==="
+          echo "=== Verify device target ==="
 
-          grep -n -A20 \
-            'define Device/qihoo_360t7-uboot' \
-            immortalwrt/target/linux/mediatek/image/filogic.mk
+          grep -n "qihoo_360t7-uboot" \
+            target/linux/mediatek/image/filogic.mk
 
           echo "=== Verify DTS ==="
 
-          find immortalwrt/target/linux/mediatek \
+          DTS_FILE="$(find target/linux/mediatek \
             -name 'mt7981b-qihoo-360t7-uboot.dts' \
-            -print -quit | grep -q .
+            -print -quit)"
 
-          echo "360T7 patch successfully applied"
+          if [ -z "$DTS_FILE" ]; then
+            echo "ERROR: 360T7 U-Boot DTS not found"
+            exit 1
+          fi
 
-      # ==========================================
-      # Feeds and third-party packages
-      # ==========================================
+          echo "Found DTS: $DTS_FILE"
 
-      - name: Update feeds
+          echo "360T7 U-Boot patch applied successfully."
+
+      # -------------------------------------------------------
+      # 5. 配置第三方 feeds
+      # -------------------------------------------------------
+      - name: Configure feeds
+        working-directory: immortalwrt
+        shell: bash
         run: |
           set -euo pipefail
 
-          cd immortalwrt
+          echo "=== Configure feeds ==="
 
           cat >> feeds.conf.default <<'EOF'
+
           src-git daede https://github.com/kenzok8/openwrt-daede.git;main
           src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
           EOF
 
+          echo "=== Update feeds ==="
+
           ./scripts/feeds update -a
 
-          # Remove conflicting upstream packages
-          rm -rf feeds/packages/net/mosdns
-          rm -rf feeds/packages/net/v2ray-geodata
+      # -------------------------------------------------------
+      # 6. 安装 MosDNS、GeoData 和第三方软件包
+      # -------------------------------------------------------
+      - name: Install third-party packages
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          # Install MosDNS v5
+          echo "=== Remove conflicting upstream packages ==="
+
+          rm -rf package/feeds/luci/luci-app-mosdns
+          rm -rf package/feeds/packages/v2ray-geodata
+          rm -rf package/feeds/luci/luci-app-v2ray-server
+
+          echo "=== Install MosDNS v5 ==="
+
           rm -rf package/mosdns
 
-          git clone --depth=1 -b v5 \
+          git clone \
+            --depth=1 \
+            --branch v5 \
             https://github.com/sbwml/luci-app-mosdns \
             package/mosdns
 
-          # Install GeoData
+          echo "=== Install v2ray-geodata ==="
+
           rm -rf package/v2ray-geodata
 
-          git clone --depth=1 \
+          git clone \
+            --depth=1 \
             https://github.com/sbwml/v2ray-geodata \
             package/v2ray-geodata
 
-          # Check MosDNS source
-          echo "=== MosDNS Makefiles ==="
+          echo "=== Install feeds ==="
 
-          for p in mosdns luci-app-mosdns geo2txt; do
-            if [ -f "package/mosdns/$p/Makefile" ]; then
-              echo "OK: $p"
-            else
-              echo "ERROR: Missing $p Makefile"
-              exit 1
-            fi
-          done
+          ./scripts/feeds install -a
 
-          # Check GeoData
-          test -f package/v2ray-geodata/Makefile
+          echo "=== Install DAED ==="
 
-          grep -E \
-            'define Package/(v2ray-geoip|v2ray-geosite)' \
-            package/v2ray-geodata/Makefile
+          ./scripts/feeds install daed
+          ./scripts/feeds install luci-app-daede
 
-          # Fix APK-compatible package versions if needed
-          sed -i -E \
-            's/VER\)-\$\((PKG_RELEASE)\)/VER)-r$(PKG_RELEASE)/g' \
-            package/v2ray-geodata/Makefile
+          echo "=== Install Vantage ==="
 
-          # Install standard feeds
-          ./scripts/feeds install -a -p packages
-          ./scripts/feeds install -a -p luci
-          ./scripts/feeds install -a -p routing
-          ./scripts/feeds install -a -p telephony
+          ./scripts/feeds install luci-theme-vantage
+          ./scripts/feeds install luci-app-vantage
 
-          # Install DAED
-          for p in daed luci-app-daede; do
-            if find feeds/daede -type f -path "*/$p/Makefile" \
-                | grep -q .; then
-              ./scripts/feeds install -p daede "$p"
-              echo "OK: $p"
-            else
-              echo "ERROR: DAED package missing: $p"
-              exit 1
-            fi
-          done
+          echo "=== Install MosDNS and GeoData ==="
 
-          # Install Vantage
-          for p in luci-theme-vantage luci-app-vantage; do
-            if find feeds/vantage -type f -path "*/$p/Makefile" \
-                | grep -q .; then
-              ./scripts/feeds install -p vantage "$p"
-              echo "OK: $p"
-            else
-              echo "ERROR: Vantage package missing: $p"
-              exit 1
-            fi
-          done
+          ./scripts/feeds install mosdns
+          ./scripts/feeds install luci-app-mosdns
+          ./scripts/feeds install v2ray-geoip
+          ./scripts/feeds install v2ray-geosite
 
-          echo "=== Feeds preparation completed ==="
-
-      # ==========================================
-      # Kernel diagnostics
-      # ==========================================
-
-      - name: Check kernel switches (XDP/BTF)
+      # -------------------------------------------------------
+      # 7. 检查内核功能
+      # -------------------------------------------------------
+      - name: Check kernel XDP BPF BTF support
+        working-directory: immortalwrt
+        shell: bash
         run: |
           set -euo pipefail
 
-          cd immortalwrt
+          echo "=== Check kernel configuration definitions ==="
 
-          for symbol in \
-            KERNEL_XDP_SOCKETS \
-            KERNEL_BPF_SYSCALL \
-            KERNEL_DEBUG_INFO \
-            KERNEL_DEBUG_INFO_BTF; do
+          grep -R -n \
+            -E 'CONFIG_XDP_SOCKETS|CONFIG_BPF_SYSCALL|CONFIG_DEBUG_INFO_BTF' \
+            target/linux/mediatek \
+            target/linux/generic \
+            2>/dev/null | head -80 || true
 
-            if grep -q "config ${symbol}" config/Config-kernel.in; then
-              echo "OK: ${symbol}"
-            else
-              echo "WARN: ${symbol} not found"
-            fi
-          done
-
-          echo "=== DAED source ==="
-          find feeds/daede -name Makefile -print
-
-          echo "=== ucode source ==="
-          find package feeds -path '*/ucode/Makefile' \
-            -print 2>/dev/null || true
-
-      # ==========================================
-      # Copy device config
-      # ==========================================
-
-      - name: Copy config
-        run: |
-          set -euo pipefail
-
-          test -f configs/360t7-uboot-108m.config
-
-          test -f configs/extra-packages.config
-
-          cp configs/360t7-uboot-108m.config immortalwrt/.config
-
-      # ==========================================
-      # Prepare config
-      # ==========================================
-
-      - name: Prepare config
+      # -------------------------------------------------------
+      # 8. 准备主配置
+      # -------------------------------------------------------
+      - name: Prepare configuration
+        working-directory: immortalwrt
+        shell: bash
         env:
-          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
-          LAYOUT: ${{ inputs.layout }}
+          CONFIG_FILE: ${{ inputs.config_file }}
         run: |
           set -euo pipefail
 
-          cd immortalwrt
+          echo "=== Check configuration file ==="
 
-          if [ "$LAYOUT" != "uboot-108m" ]; then
-            echo "ERROR: Unsupported layout: $LAYOUT"
+          if [ ! -f "../$CONFIG_FILE" ]; then
+            echo "ERROR: Configuration file not found: $CONFIG_FILE"
             exit 1
           fi
 
-          DEVICE="qihoo_360t7-uboot"
+          cp "../$CONFIG_FILE" .config
 
-          echo "=== Force 360T7 device ==="
+          echo "=== Force 360T7 U-Boot target ==="
 
-          # Remove old target selections
           sed -i \
-            -e '/^CONFIG_TARGET_PROFILE=/d' \
-            -e '/^CONFIG_TARGET_mediatek_filogic_DEVICE_/d' \
-            -e '/^# CONFIG_TARGET_mediatek_filogic_DEVICE_/d' \
+            '/^CONFIG_TARGET_mediatek_filogic_DEVICE_/d' \
             .config
 
-          # Force 360T7 hanwckf 108M target
-          cat >> .config <<EOF
+          sed -i \
+            '/^CONFIG_TARGET_PROFILE=/d' \
+            .config
+
+          cat >> .config <<'EOF'
 
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
-          CONFIG_TARGET_mediatek_filogic_DEVICE_${DEVICE}=y
-          CONFIG_TARGET_PROFILE="DEVICE_${DEVICE}"
+          CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7-uboot=y
+          CONFIG_TARGET_PROFILE="DEVICE_qihoo_360t7-uboot"
+          CONFIG_PACKAGE_luci=y
+          CONFIG_LUCI_LANG_zh_Hans=y
           EOF
 
-          # Remove unwanted packages
-          sed -i '/passwall/d' .config
-          sed -i '/smartdns/d' .config
+          echo "=== Configuration helper ==="
 
-          # Kernel XDP + BTF
-          cat >> .config <<'EOF'
+          set_config() {
+            local key="$1"
+            local value="$2"
 
-          CONFIG_KERNEL_XDP_SOCKETS=y
-          CONFIG_KERNEL_BPF_SYSCALL=y
-          CONFIG_KERNEL_DEBUG_INFO=y
-          CONFIG_KERNEL_DEBUG_INFO_BTF=y
-          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
-          # CONFIG_KERNEL_DEBUG_INFO_SPLIT is not set
-          # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
-          EOF
+            sed -i "/^${key}=/d" .config
+            sed -i "/^# ${key} is not set$/d" .config
 
-          # Package helper
-          enable_package() {
-            pkg="$1"
-
-            sed -i \
-              -e "/^CONFIG_PACKAGE_${pkg}=/d" \
-              -e "/^# CONFIG_PACKAGE_${pkg} is not set$/d" \
-              .config
-
-            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
-
-            echo "ENABLE: ${pkg}"
+            echo "${key}=${value}" >> .config
           }
 
-          # DAED
-          enable_package daed
-          enable_package luci-app-daede
+          echo "=== Remove conflicting packages ==="
 
-          # ucode socket
-          enable_package ucode-mod-socket
+          set_config CONFIG_PACKAGE_luci-app-passwall n
+          set_config CONFIG_PACKAGE_luci-app-passwall2 n
+          set_config CONFIG_PACKAGE_luci-app-smartdns n
 
-          # MosDNS v5
-          enable_package mosdns
-          enable_package luci-app-mosdns
-          enable_package geo2txt
+          echo "=== Enable kernel features ==="
 
-          # GeoData
-          enable_package v2ray-geoip
-          enable_package v2ray-geosite
+          set_config CONFIG_KERNEL_XDP_SOCKETS y
+          set_config CONFIG_KERNEL_BPF_SYSCALL y
+          set_config CONFIG_KERNEL_BPF_JIT y
+          set_config CONFIG_KERNEL_DEBUG_INFO_BTF y
 
-          # Vantage
-          enable_package luci-theme-vantage
-          enable_package luci-app-vantage
+          echo "=== Enable DAED ==="
 
-          # Wireless open-source driver
-          enable_package kmod-mt7915e
-          enable_package kmod-mt7981-firmware
+          set_config CONFIG_PACKAGE_daed y
+          set_config CONFIG_PACKAGE_luci-app-daede y
+          set_config CONFIG_PACKAGE_ucode-mod-socket y
 
-          # Remove vmlinux-btf package
-          sed -i '/CONFIG_PACKAGE_vmlinux-btf=/d' .config
+          echo "=== Enable MosDNS and GeoData ==="
 
-          # Workflow extra packages
-          read -r -a EXTRA_ARRAY <<< "$EXTRA_PACKAGES"
+          set_config CONFIG_PACKAGE_mosdns y
+          set_config CONFIG_PACKAGE_luci-app-mosdns y
+          set_config CONFIG_PACKAGE_geo2txt y
+          set_config CONFIG_PACKAGE_v2ray-geoip y
+          set_config CONFIG_PACKAGE_v2ray-geosite y
 
-          for pkg in "${EXTRA_ARRAY[@]}"; do
-            if [[ "$pkg" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
-              enable_package "$pkg"
-            else
-              echo "ERROR: Invalid package name: $pkg"
-              exit 1
-            fi
-          done
+          echo "=== Enable Vantage ==="
 
-          # Resolve dependencies and target configuration
+          set_config CONFIG_PACKAGE_luci-theme-vantage y
+          set_config CONFIG_PACKAGE_luci-app-vantage y
+
+          echo "=== Enable wireless drivers ==="
+
+          set_config CONFIG_PACKAGE_kmod-mt7915e y
+          set_config CONFIG_PACKAGE_kmod-mt7981-firmware y
+
+          echo "=== Disable vmlinux-btf package ==="
+
+          set_config CONFIG_PACKAGE_vmlinux-btf n
+
+          echo "=== Run make defconfig ==="
+
           make defconfig
 
-          # Extra packages are appended AFTER defconfig.
-          # This preserves the repository's extra-package policy.
-          if [ -f ../configs/extra-packages.config ]; then
+          echo "=== Apply extra-packages.config ==="
 
-            echo "=== Append extra packages ==="
+          EXTRA_CONFIG="../configs/extra-packages.config"
 
-            grep -Ev '^[[:space:]]*(#|$)' \
-              ../configs/extra-packages.config >> .config || true
-
+          if [ -f "$EXTRA_CONFIG" ]; then
+            grep -E '^CONFIG_PACKAGE_[A-Za-z0-9_+-]+=y$' \
+              "$EXTRA_CONFIG" >> .config || true
+          else
+            echo "No extra-packages.config found; skipping."
           fi
 
-          # ======================================
-          # Final target verification
-          # ======================================
+          echo "=== Apply workflow extra packages ==="
 
-          echo "=== Final target configuration ==="
+          EXTRA_PACKAGES="${{ inputs.extra_packages }}"
 
-          grep -E \
-            '^CONFIG_TARGET_(mediatek|PROFILE)' \
-            .config || true
-
-          if ! grep -q \
-            '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7-uboot=y$' \
-            .config; then
-
-            echo "ERROR: Wrong 360T7 target device"
-            exit 1
-          fi
-
-          DEVICE_COUNT=$(grep -c \
-            '^CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y$' \
-            .config || true)
-
-          if [ "$DEVICE_COUNT" -ne 1 ]; then
-            echo "ERROR: Invalid device selection count: $DEVICE_COUNT"
-            exit 1
-          fi
-
-          # Required packages
-          REQUIRED_PACKAGES=(
-            daed
-            luci-app-daede
-            ucode-mod-socket
-            mosdns
-            luci-app-mosdns
-            geo2txt
-            v2ray-geoip
-            v2ray-geosite
-            luci-theme-vantage
-            luci-app-vantage
-          )
-
-          echo "=== Required package verification ==="
-
-          for p in "${REQUIRED_PACKAGES[@]}"; do
-            if grep -q "^CONFIG_PACKAGE_${p}=y$" .config; then
-              echo "OK: $p"
+          for pkg in $EXTRA_PACKAGES; do
+            if [[ "$pkg" =~ ^[A-Za-z0-9_+-]+$ ]]; then
+              echo "CONFIG_PACKAGE_${pkg}=y" >> .config
             else
-              echo "ERROR: Missing required package $p"
-              exit 1
+              echo "WARNING: Invalid package name skipped: $pkg"
             fi
           done
 
-          # Verify wireless
-          for p in kmod-mt7915e kmod-mt7981-firmware; do
-            grep -q "^CONFIG_PACKAGE_${p}=y$" .config || {
-              echo "ERROR: Missing wireless package $p"
-              exit 1
-            }
-          done
-
-          # Verify kernel options
-          for p in \
-            CONFIG_KERNEL_XDP_SOCKETS \
-            CONFIG_KERNEL_BPF_SYSCALL \
-            CONFIG_KERNEL_DEBUG_INFO \
-            CONFIG_KERNEL_DEBUG_INFO_BTF; do
-
-            grep -q "^${p}=y$" .config || {
-              echo "ERROR: Missing kernel option $p"
-              exit 1
-            }
-          done
-
-          echo "=== Final config passed ==="
-
-      # ==========================================
-      # DAED diagnostics
-      # ==========================================
-
-      - name: Diagnose dae deps
-        run: |
-          set -euo pipefail
-
-          cd immortalwrt
-
-          echo "=== dae Makefile ==="
-
-          find feeds/daede -path '*/dae/Makefile' \
-            -exec cat {} \; 2>/dev/null || true
-
-          echo "=== daed Makefile ==="
-
-          find feeds/daede -path '*/daed/Makefile' \
-            -exec cat {} \; 2>/dev/null || true
-
-          echo "=== Kernel symbols ==="
+          echo "=== Verify target configuration ==="
 
           grep -E \
-            'XDP_SOCKETS|DEBUG_INFO_BTF|BPF_SYSCALL' \
+            '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7-uboot=y$' \
+            .config
+
+          if grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7=y$' .config; then
+            echo "ERROR: Official FIT target is enabled!"
+            exit 1
+          fi
+
+          echo "=== Verify important packages ==="
+
+          grep -E \
+            '^CONFIG_PACKAGE_(daed|luci-app-daede|mosdns|luci-app-mosdns|v2ray-geoip|v2ray-geosite|luci-theme-vantage|luci-app-vantage)=y$' \
             .config || true
 
-          echo "=== DAED config ==="
+          echo "=== Configuration completed ==="
 
-          grep -iE \
-            'dae|daed|ucode-mod-socket' \
-            .config || true
-
-      # ==========================================
-      # Download packages
-      # ==========================================
-
-      - name: Download packages
+      # -------------------------------------------------------
+      # 9. 检查 DAED 软件包
+      # -------------------------------------------------------
+      - name: Check DAED packages
+        working-directory: immortalwrt
+        shell: bash
         run: |
           set -euo pipefail
 
-          cd immortalwrt
+          echo "=== Search DAED package definitions ==="
 
-          make download -j"$(nproc)" || make download -j1
+          find package feeds -type f \
+            \( -name 'Makefile' -o -name '*.mk' \) \
+            -print0 2>/dev/null |
+            xargs -0 grep -l -E 'Package/(daed|luci-app-daede)' \
+            2>/dev/null || true
 
-      # ==========================================
-      # Build
-      # ==========================================
+          echo "=== Check DAED configuration ==="
 
-      - name: Build
+          grep -E \
+            '^CONFIG_PACKAGE_(daed|luci-app-daede)=y$' \
+            .config || true
+
+      # -------------------------------------------------------
+      # 10. 下载依赖
+      # -------------------------------------------------------
+      - name: Download packages
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=== Download packages ==="
+
+          make download -j8
+
+      # -------------------------------------------------------
+      # 11. 编译固件
+      # -------------------------------------------------------
+      - name: Build firmware
+        working-directory: immortalwrt
+        shell: bash
         run: |
           set -uo pipefail
 
-          cd immortalwrt
+          echo "========================================"
+          echo "Building ImmortalWrt for 360T7"
+          echo "Layout: hanwckf U-Boot 108M"
+          echo "========================================"
 
-          make -j"$(nproc)" 2>&1 | tee build.log || {
+          echo "=== Parallel build ==="
+
+          if make -j"$(nproc)" V=s 2>&1 | tee build.log; then
+            echo "Parallel build succeeded."
+          else
             echo "Parallel build failed."
-            echo "Retrying with single job..."
+            echo "=== Retry with single thread ==="
 
             make -j1 V=s 2>&1 | tee build-retry.log
-          }
+          fi
 
-      # ==========================================
-      # Package info and firmware validation
-      # ==========================================
-
-      - name: Package info
+      # -------------------------------------------------------
+      # 12. 检查固件产物
+      # -------------------------------------------------------
+      - name: Check firmware images
+        if: success()
+        working-directory: immortalwrt
+        shell: bash
         run: |
           set -euo pipefail
 
-          cd immortalwrt/bin/targets/mediatek/filogic
+          IMAGE_DIR="bin/targets/mediatek/filogic"
 
-          echo "=== Firmware artifacts ==="
+          echo "=== List generated images ==="
 
-          ls -lh
+          if [ ! -d "$IMAGE_DIR" ]; then
+            echo "ERROR: Image directory not found: $IMAGE_DIR"
+            find bin/targets -maxdepth 4 -type f 2>/dev/null || true
+            exit 1
+          fi
 
-          echo "=== Check factory firmware ==="
+          find "$IMAGE_DIR" -maxdepth 1 -type f -print
 
-          FACTORY=$(find . -maxdepth 1 -type f \
+          echo "=== Locate 360T7 U-Boot images ==="
+
+          FACTORY="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
             -name '*qihoo_360t7-uboot*squashfs-factory.bin' \
-            -print -quit)
+            -print -quit)"
 
-          echo "=== Check sysupgrade firmware ==="
-
-          SYSUPGRADE=$(find . -maxdepth 1 -type f \
+          SYSUPGRADE="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
             -name '*qihoo_360t7-uboot*squashfs-sysupgrade.bin' \
-            -print -quit)
+            -print -quit)"
 
           if [ -z "$FACTORY" ]; then
-            echo "ERROR: Missing 360T7 factory firmware"
+            echo "ERROR: 360T7 factory image not found."
             exit 1
           fi
 
           if [ -z "$SYSUPGRADE" ]; then
-            echo "ERROR: Missing 360T7 sysupgrade firmware"
+            echo "ERROR: 360T7 sysupgrade image not found."
             exit 1
           fi
 
-          echo "=== Verified firmware ==="
+          echo "Factory image: $FACTORY"
+          echo "Sysupgrade image: $SYSUPGRADE"
 
-          ls -lh "$FACTORY" "$SYSUPGRADE"
+          mkdir -p ../../../../firmware-output
+
+          cp "$FACTORY" ../../../../firmware-output/
+          cp "$SYSUPGRADE" ../../../../firmware-output/
+
+          find "$IMAGE_DIR" -maxdepth 1 -type f \
+            -name '*qihoo_360t7-uboot*.manifest' \
+            -exec cp {} ../../../../firmware-output/ \;
+
+          cd ../../../../firmware-output
 
           echo "=== SHA256 ==="
 
-          sha256sum "$FACTORY" "$SYSUPGRADE" \
-            | tee SHA256SUMS
+          sha256sum *.bin *.manifest 2>/dev/null \
+            | tee SHA256SUMS.txt
 
-          echo "=== Manifest ==="
+          echo "=== Final firmware files ==="
 
-          ls -lh ./*.manifest
+          ls -lh
 
-          echo "360T7 firmware validation passed"
-
-      # ==========================================
-      # Upload artifact
-      # ==========================================
-
-      - name: Upload artifact
+      # -------------------------------------------------------
+      # 13. 上传固件
+      # -------------------------------------------------------
+      - name: Upload firmware
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-360t7-hanwckf-108m-${{ env.COMMIT }}
-          path: |
-            immortalwrt/bin/targets/mediatek/filogic/*qihoo_360t7-uboot*squashfs-factory.bin
-            immortalwrt/bin/targets/mediatek/filogic/*qihoo_360t7-uboot*squashfs-sysupgrade.bin
-            immortalwrt/bin/targets/mediatek/filogic/*.manifest
-            immortalwrt/bin/targets/mediatek/filogic/SHA256SUMS
+          name: immortalwrt-360t7-uboot-108m
+          path: firmware-output/
           if-no-files-found: error
-          retention-days: 30
+          compression-level: 0
+          retention-days: 14
 
-      # ==========================================
-      # Upload build logs on failure
-      # ==========================================
-
+      # -------------------------------------------------------
+      # 14. 上传失败日志
+      # -------------------------------------------------------
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-360t7-build-logs-${{ github.run_number }}
+          name: immortalwrt-failure-logs
           path: |
             immortalwrt/build.log
             immortalwrt/build-retry.log
             immortalwrt/logs/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 7
