@@ -1,4 +1,3 @@
-
 name: Build ImmortalWrt for 360T7 (hanwckf U-Boot 108M)
 
 on:
@@ -43,9 +42,11 @@ jobs:
     timeout-minutes: 360
 
     steps:
+
       # -------------------------------------------------------
       # 1. Checkout 配置仓库
       # -------------------------------------------------------
+
       - name: Checkout configuration repository
         uses: actions/checkout@v4
         with:
@@ -54,9 +55,12 @@ jobs:
       # -------------------------------------------------------
       # 2. 安装编译依赖
       # -------------------------------------------------------
+
       - name: Install build dependencies
         shell: bash
         run: |
+          set -euo pipefail
+
           sudo apt-get update
 
           sudo apt-get install -y \
@@ -100,15 +104,20 @@ jobs:
             upx-ucl \
             xmlto \
             xsltproc \
-            zstd
+            zstd \
+            dwarves
 
           python3 -m pip install --break-system-packages \
             pyelftools \
             meson
 
+          echo "=== Check pahole ==="
+          pahole --version
+
       # -------------------------------------------------------
       # 3. 下载 ImmortalWrt 源码
       # -------------------------------------------------------
+
       - name: Clone ImmortalWrt
         shell: bash
         env:
@@ -133,6 +142,7 @@ jobs:
       # -------------------------------------------------------
       # 4. 应用 360T7 hanwckf 108M 补丁
       # -------------------------------------------------------
+
       - name: Apply 360T7 U-Boot patch
         shell: bash
         run: |
@@ -144,21 +154,16 @@ jobs:
 
           if [ ! -f "$PATCH" ]; then
             echo "ERROR: Patch file not found: $PATCH"
-            echo "Current directory:"
-            pwd
-            echo "Available patch files:"
             find . -maxdepth 4 -type f -name "*.patch" -print
             exit 1
           fi
 
-          echo "=== Check patch compatibility ==="
-
           cd immortalwrt
 
+          echo "=== Check patch compatibility ==="
           git apply --check "../$PATCH"
 
           echo "=== Apply patch ==="
-
           git apply "../$PATCH"
 
           echo "=== Verify device target ==="
@@ -178,19 +183,17 @@ jobs:
           fi
 
           echo "Found DTS: $DTS_FILE"
-
           echo "360T7 U-Boot patch applied successfully."
 
       # -------------------------------------------------------
       # 5. 配置第三方 feeds
       # -------------------------------------------------------
+
       - name: Configure feeds
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "=== Configure feeds ==="
 
           cat >> feeds.conf.default <<'EOF'
 
@@ -199,12 +202,12 @@ jobs:
           EOF
 
           echo "=== Update feeds ==="
-
           ./scripts/feeds update -a
 
       # -------------------------------------------------------
       # 6. 安装第三方软件包
       # -------------------------------------------------------
+
       - name: Install third-party packages
         working-directory: immortalwrt
         shell: bash
@@ -260,6 +263,7 @@ jobs:
       # -------------------------------------------------------
       # 7. 检查内核功能
       # -------------------------------------------------------
+
       - name: Check kernel XDP BPF BTF support
         working-directory: immortalwrt
         shell: bash
@@ -269,14 +273,18 @@ jobs:
           echo "=== Check kernel configuration definitions ==="
 
           grep -R -n \
-            -E 'CONFIG_XDP_SOCKETS|CONFIG_BPF_SYSCALL|CONFIG_DEBUG_INFO_BTF' \
+            -E 'CONFIG_XDP_SOCKETS|CONFIG_BPF_SYSCALL|CONFIG_DEBUG_INFO_BTF|CONFIG_DEBUG_INFO_REDUCED' \
             target/linux/mediatek \
             target/linux/generic \
             2>/dev/null | head -80 || true
 
+          echo "=== Check pahole ==="
+          pahole --version
+
       # -------------------------------------------------------
       # 8. 准备主配置
       # -------------------------------------------------------
+
       - name: Prepare configuration
         working-directory: immortalwrt
         shell: bash
@@ -331,18 +339,43 @@ jobs:
           set_config CONFIG_PACKAGE_luci-app-passwall2 n
           set_config CONFIG_PACKAGE_luci-app-smartdns n
 
-          echo "=== Enable kernel features ==="
+          # ---------------------------------------------------
+          # BPF / BTF / XDP 内核配置
+          # ---------------------------------------------------
 
-          set_config CONFIG_KERNEL_XDP_SOCKETS y
+          echo "=== Enable BPF and BTF kernel features ==="
+
+          # 开启完整内核调试信息
+          set_config CONFIG_KERNEL_DEBUG_INFO y
+
+          # 禁止精简调试信息
+          set_config CONFIG_KERNEL_DEBUG_INFO_REDUCED n
+
+          # 开启 BTF 类型信息
+          set_config CONFIG_KERNEL_DEBUG_INFO_BTF y
+
+          # 开启 BPF
+          set_config CONFIG_KERNEL_BPF y
           set_config CONFIG_KERNEL_BPF_SYSCALL y
           set_config CONFIG_KERNEL_BPF_JIT y
-          set_config CONFIG_KERNEL_DEBUG_INFO_BTF y
+          set_config CONFIG_KERNEL_BPF_EVENTS y
+
+          # 开启 XDP
+          set_config CONFIG_KERNEL_XDP_SOCKETS y
+
+          # ---------------------------------------------------
+          # DAED
+          # ---------------------------------------------------
 
           echo "=== Enable DAED ==="
 
           set_config CONFIG_PACKAGE_daed y
           set_config CONFIG_PACKAGE_luci-app-daede y
           set_config CONFIG_PACKAGE_ucode-mod-socket y
+
+          # ---------------------------------------------------
+          # MosDNS and GeoData
+          # ---------------------------------------------------
 
           echo "=== Enable MosDNS and GeoData ==="
 
@@ -352,23 +385,35 @@ jobs:
           set_config CONFIG_PACKAGE_v2ray-geoip y
           set_config CONFIG_PACKAGE_v2ray-geosite y
 
+          # ---------------------------------------------------
+          # Vantage
+          # ---------------------------------------------------
+
           echo "=== Enable Vantage ==="
 
           set_config CONFIG_PACKAGE_luci-theme-vantage y
           set_config CONFIG_PACKAGE_luci-app-vantage y
+
+          # ---------------------------------------------------
+          # Wireless drivers
+          # ---------------------------------------------------
 
           echo "=== Enable wireless drivers ==="
 
           set_config CONFIG_PACKAGE_kmod-mt7915e y
           set_config CONFIG_PACKAGE_kmod-mt7981-firmware y
 
+          # ---------------------------------------------------
+          # Disable separate vmlinux-btf package
+          # ---------------------------------------------------
+
           echo "=== Disable vmlinux-btf package ==="
 
           set_config CONFIG_PACKAGE_vmlinux-btf n
 
-          echo "=== Run make defconfig ==="
-
-          make defconfig
+          # ---------------------------------------------------
+          # Apply extra packages config
+          # ---------------------------------------------------
 
           echo "=== Apply extra-packages.config ==="
 
@@ -381,15 +426,31 @@ jobs:
             echo "No extra-packages.config found; skipping."
           fi
 
+          # ---------------------------------------------------
+          # Workflow extra packages
+          # ---------------------------------------------------
+
           echo "=== Apply workflow extra packages ==="
 
           for pkg in $EXTRA_PACKAGES; do
             if [[ "$pkg" =~ ^[A-Za-z0-9_+-]+$ ]]; then
-              echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+              set_config "CONFIG_PACKAGE_${pkg}" y
             else
               echo "WARNING: Invalid package name skipped: $pkg"
             fi
           done
+
+          # ---------------------------------------------------
+          # Final defconfig
+          # ---------------------------------------------------
+
+          echo "=== Run final make defconfig ==="
+
+          make defconfig
+
+          # ---------------------------------------------------
+          # Verify target configuration
+          # ---------------------------------------------------
 
           echo "=== Verify target configuration ==="
 
@@ -397,10 +458,43 @@ jobs:
             '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7-uboot=y$' \
             .config
 
-          if grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7=y' .config; then
+          if grep -q \
+            '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7=y' \
+            .config; then
             echo "ERROR: Official FIT target is enabled!"
             exit 1
           fi
+
+          # ---------------------------------------------------
+          # Verify BPF / BTF
+          # ---------------------------------------------------
+
+          echo "=== Verify BPF / BTF configuration ==="
+
+          grep -E \
+            '^CONFIG_KERNEL_(DEBUG_INFO|DEBUG_INFO_REDUCED|DEBUG_INFO_BTF|BPF|BPF_SYSCALL|BPF_JIT|BPF_EVENTS|XDP_SOCKETS)=' \
+            .config || true
+
+          if ! grep -q '^CONFIG_KERNEL_DEBUG_INFO=y$' .config; then
+            echo "ERROR: Kernel debug information is disabled!"
+            exit 1
+          fi
+
+          if ! grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config; then
+            echo "ERROR: BTF is not enabled!"
+            exit 1
+          fi
+
+          if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' .config; then
+            echo "ERROR: Reduced debug information is enabled!"
+            exit 1
+          fi
+
+          echo "BTF configuration verified."
+
+          # ---------------------------------------------------
+          # Verify important packages
+          # ---------------------------------------------------
 
           echo "=== Verify important packages ==="
 
@@ -413,6 +507,7 @@ jobs:
       # -------------------------------------------------------
       # 9. 检查 DAED 软件包
       # -------------------------------------------------------
+
       - name: Check DAED packages
         working-directory: immortalwrt
         shell: bash
@@ -436,6 +531,7 @@ jobs:
       # -------------------------------------------------------
       # 10. 下载依赖
       # -------------------------------------------------------
+
       - name: Download packages
         working-directory: immortalwrt
         shell: bash
@@ -449,6 +545,7 @@ jobs:
       # -------------------------------------------------------
       # 11. 编译固件
       # -------------------------------------------------------
+
       - name: Build firmware
         working-directory: immortalwrt
         shell: bash
@@ -458,6 +555,9 @@ jobs:
           echo "========================================"
           echo "Building ImmortalWrt for 360T7"
           echo "Layout: hanwckf U-Boot 108M"
+          echo "BPF: ENABLED"
+          echo "BTF: ENABLED"
+          echo "XDP: ENABLED"
           echo "========================================"
 
           echo "=== Parallel build ==="
@@ -474,6 +574,7 @@ jobs:
       # -------------------------------------------------------
       # 12. 检查固件产物
       # -------------------------------------------------------
+
       - name: Check firmware images
         if: success()
         working-directory: immortalwrt
@@ -538,6 +639,7 @@ jobs:
       # -------------------------------------------------------
       # 13. 上传固件
       # -------------------------------------------------------
+
       - name: Upload firmware
         if: success()
         uses: actions/upload-artifact@v4
@@ -551,6 +653,7 @@ jobs:
       # -------------------------------------------------------
       # 14. 上传失败日志
       # -------------------------------------------------------
+
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v4
