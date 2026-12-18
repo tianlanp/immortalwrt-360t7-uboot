@@ -28,8 +28,6 @@ on:
         type: string
         default: ""
 
-  workflow_dispatch:
-
 permissions:
   contents: read
 
@@ -46,7 +44,7 @@ jobs:
 
     steps:
       # -------------------------------------------------------
-      # 1. Checkout 自己的配置仓库
+      # 1. Checkout 配置仓库
       # -------------------------------------------------------
       - name: Checkout configuration repository
         uses: actions/checkout@v4
@@ -205,7 +203,7 @@ jobs:
           ./scripts/feeds update -a
 
       # -------------------------------------------------------
-      # 6. 安装 MosDNS、GeoData 和第三方软件包
+      # 6. 安装第三方软件包
       # -------------------------------------------------------
       - name: Install third-party packages
         working-directory: immortalwrt
@@ -213,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "=== Remove conflicting upstream packages ==="
+          echo "=== Remove conflicting packages ==="
 
           rm -rf package/feeds/luci/luci-app-mosdns
           rm -rf package/feeds/packages/v2ray-geodata
@@ -284,6 +282,7 @@ jobs:
         shell: bash
         env:
           CONFIG_FILE: ${{ inputs.config_file }}
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
         run: |
           set -euo pipefail
 
@@ -315,8 +314,6 @@ jobs:
           CONFIG_PACKAGE_luci=y
           CONFIG_LUCI_LANG_zh_Hans=y
           EOF
-
-          echo "=== Configuration helper ==="
 
           set_config() {
             local key="$1"
@@ -386,8 +383,6 @@ jobs:
 
           echo "=== Apply workflow extra packages ==="
 
-          EXTRA_PACKAGES="${{ inputs.extra_packages }}"
-
           for pkg in $EXTRA_PACKAGES; do
             if [[ "$pkg" =~ ^[A-Za-z0-9_+-]+$ ]]; then
               echo "CONFIG_PACKAGE_${pkg}=y" >> .config
@@ -402,7 +397,7 @@ jobs:
             '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7-uboot=y$' \
             .config
 
-          if grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7=y$' .config; then
+          if grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_qihoo_360t7=y' .config; then
             echo "ERROR: Official FIT target is enabled!"
             exit 1
           fi
@@ -521,21 +516,20 @@ jobs:
           echo "Factory image: $FACTORY"
           echo "Sysupgrade image: $SYSUPGRADE"
 
-          mkdir -p ../../../../firmware-output
+          mkdir -p ../firmware-output
 
-          cp "$FACTORY" ../../../../firmware-output/
-          cp "$SYSUPGRADE" ../../../../firmware-output/
+          cp "$FACTORY" ../firmware-output/
+          cp "$SYSUPGRADE" ../firmware-output/
 
           find "$IMAGE_DIR" -maxdepth 1 -type f \
             -name '*qihoo_360t7-uboot*.manifest' \
-            -exec cp {} ../../../../firmware-output/ \;
+            -exec cp {} ../firmware-output/ \;
 
-          cd ../../../../firmware-output
+          cd ../firmware-output
 
           echo "=== SHA256 ==="
 
-          sha256sum *.bin *.manifest 2>/dev/null \
-            | tee SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
 
           echo "=== Final firmware files ==="
 
