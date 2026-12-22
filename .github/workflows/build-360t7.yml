@@ -217,6 +217,7 @@ jobs:
 
           src-git daede https://github.com/kenzok8/openwrt-daede.git;main
           src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
+          src-git honk https://github.com/kenzok8/openwrt-honk.git;main
           EOF
 
           echo "=== Update feeds ==="
@@ -293,6 +294,8 @@ jobs:
           ./scripts/feeds install luci-theme-vantage
           ./scripts/feeds install luci-app-vantage
           ./scripts/feeds install luci-app-vantage-updater
+          ./scripts/feeds install -p honk honk
+          ./scripts/feeds install -p honk luci-app-honk
 
           # 断言 daed 确实来自 kenzok8 的 daede feed（日期版本号），
           # 防止以后 feed 顺序变化又悄悄编回官方 1.27.0。
@@ -416,6 +419,10 @@ jobs:
           set_config CONFIG_PACKAGE_daed y
           set_config CONFIG_PACKAGE_luci-app-daede y
           set_config CONFIG_PACKAGE_ucode-mod-socket y
+
+          # Honk（与 daed 二选一运行，默认不启用，仅编入固件对比测试）
+          set_config CONFIG_PACKAGE_honk y
+          set_config CONFIG_PACKAGE_luci-app-honk y
 
           # ---------------------------------------------------
           # MosDNS and GeoData
@@ -548,7 +555,8 @@ jobs:
 
           # defconfig 会静默丢弃依赖不满足的包，这里必须硬校验：
           # 任一关键包没选上就让编译失败，避免产出缺功能的固件。
-          for pkg in daed luci-app-daede mosdns luci-app-mosdns \
+          for pkg in daed luci-app-daede honk luci-app-honk \
+                     mosdns luci-app-mosdns \
                      v2ray-geoip v2ray-geosite \
                      luci-theme-vantage luci-app-vantage \
                      luci-app-vantage-updater zram-swap; do
