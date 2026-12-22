@@ -226,6 +226,12 @@ jobs:
           rm -rf package/feeds/packages/mosdns
           rm -rf package/feeds/packages/v2ray-geodata
           rm -rf package/feeds/luci/luci-app-v2ray-server
+          # ImmortalWrt packages feed 自带 dae/daed（1.27.0），
+          # feeds install -a 会先装它，盖住 kenzok8 daede feed 的版本，
+          # 导致 luci-app-daede 显示“已安装其他版本，无法在此升级”。
+          # 删掉官方版，下面用 -p daede 强制装 kenzok8 版。
+          rm -rf package/feeds/packages/dae
+          rm -rf package/feeds/packages/daed
 
           echo "=== Install MosDNS v5 ==="
 
@@ -250,8 +256,9 @@ jobs:
           # 不再用 feeds install，避免把官方 feed 的同名包装回来。
           echo "=== Verify DAED and Vantage feed packages ==="
 
-          ./scripts/feeds install daed
-          ./scripts/feeds install luci-app-daede
+          ./scripts/feeds install -p daede dae
+          ./scripts/feeds install -p daede daed
+          ./scripts/feeds install -p daede luci-app-daede
           ./scripts/feeds install luci-theme-vantage
           ./scripts/feeds install luci-app-vantage
 
