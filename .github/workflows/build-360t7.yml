@@ -214,9 +214,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "=== Install feeds ==="
+
+          ./scripts/feeds install -a
+
           echo "=== Remove conflicting packages ==="
 
+          # 必须在 feeds install -a 之后删除，否则会被重新装回，
+          # 与下面手动 clone 的 sbwml 版本形成重复定义。
           rm -rf package/feeds/luci/luci-app-mosdns
+          rm -rf package/feeds/packages/mosdns
           rm -rf package/feeds/packages/v2ray-geodata
           rm -rf package/feeds/luci/luci-app-v2ray-server
 
@@ -239,26 +246,14 @@ jobs:
             https://github.com/sbwml/v2ray-geodata \
             package/v2ray-geodata
 
-          echo "=== Install feeds ==="
-
-          ./scripts/feeds install -a
-
-          echo "=== Install DAED ==="
+          # MosDNS / GeoData 已放在 package/ 下，会被自动扫描，
+          # 不再用 feeds install，避免把官方 feed 的同名包装回来。
+          echo "=== Verify DAED and Vantage feed packages ==="
 
           ./scripts/feeds install daed
           ./scripts/feeds install luci-app-daede
-
-          echo "=== Install Vantage ==="
-
           ./scripts/feeds install luci-theme-vantage
           ./scripts/feeds install luci-app-vantage
-
-          echo "=== Install MosDNS and GeoData ==="
-
-          ./scripts/feeds install mosdns
-          ./scripts/feeds install luci-app-mosdns
-          ./scripts/feeds install v2ray-geoip
-          ./scripts/feeds install v2ray-geosite
 
       # -------------------------------------------------------
       # 7. 检查内核功能
@@ -498,9 +493,17 @@ jobs:
 
           echo "=== Verify important packages ==="
 
-          grep -E \
-            '^CONFIG_PACKAGE_(daed|luci-app-daede|mosdns|luci-app-mosdns|v2ray-geoip|v2ray-geosite|luci-theme-vantage|luci-app-vantage)=y$' \
-            .config || true
+          # defconfig 会静默丢弃依赖不满足的包，这里必须硬校验：
+          # 任一关键包没选上就让编译失败，避免产出缺功能的固件。
+          for pkg in daed luci-app-daede mosdns luci-app-mosdns \
+                     v2ray-geoip v2ray-geosite \
+                     luci-theme-vantage luci-app-vantage zram-swap; do
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "ERROR: Required package not selected: $pkg"
+              exit 1
+            fi
+            echo "OK: $pkg"
+          done
 
           echo "=== Configuration completed ==="
 
@@ -526,7 +529,7 @@ jobs:
 
           grep -E \
             '^CONFIG_PACKAGE_(daed|luci-app-daede)=y$' \
-            .config || true
+            .config
 
       # -------------------------------------------------------
       # 10. 下载依赖
@@ -626,11 +629,22 @@ jobs:
             -name '*qihoo_360t7-uboot*.manifest' \
             -exec cp {} ../firmware-output/ \;
 
+          # 记录本次构建的上游配置与 feed 版本，方便日后对比更新。
+          for info in config.buildinfo feeds.buildinfo; do
+            if [ -f "$IMAGE_DIR/$info" ]; then
+              cp "$IMAGE_DIR/$info" ../firmware-output/
+            else
+              echo "WARNING: $info not found in $IMAGE_DIR"
+            fi
+          done
+
           cd ../firmware-output
 
           echo "=== SHA256 ==="
 
-          sha256sum * > SHA256SUMS.txt
+          # 先写到目录外再移回来，避免把 SHA256SUMS.txt 自身算进清单。
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
 
           echo "=== Final firmware files ==="
 
