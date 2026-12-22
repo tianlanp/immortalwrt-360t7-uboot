@@ -262,6 +262,16 @@ jobs:
           ./scripts/feeds install luci-theme-vantage
           ./scripts/feeds install luci-app-vantage
 
+          # 断言 daed 确实来自 kenzok8 的 daede feed（日期版本号），
+          # 防止以后 feed 顺序变化又悄悄编回官方 1.27.0。
+          echo "=== Verify daed source ==="
+          ls -l package/feeds/daede/daed
+          grep -E '^PKG_VERSION:=' package/feeds/daede/daed/Makefile
+          if [ -e package/feeds/packages/daed ]; then
+            echo "ERROR: Official daed is still installed!"
+            exit 1
+          fi
+
       # -------------------------------------------------------
       # 7. 检查内核功能
       # -------------------------------------------------------
@@ -550,7 +560,18 @@ jobs:
 
           echo "=== Download packages ==="
 
-          make download -j8
+          # 下载偶有网络抖动，失败重试两次；删掉过小的残缺文件。
+          for attempt in 1 2 3; do
+            if make download -j8; then
+              break
+            fi
+            echo "Download attempt $attempt failed, retrying..."
+            find dl -type f -size -1024c -delete 2>/dev/null || true
+            if [ "$attempt" = "3" ]; then
+              echo "ERROR: Download failed after 3 attempts."
+              exit 1
+            fi
+          done
 
       # -------------------------------------------------------
       # 11. 编译固件
