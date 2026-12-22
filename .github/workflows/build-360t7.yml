@@ -115,6 +115,20 @@ jobs:
           pahole --version
 
       # -------------------------------------------------------
+      # 2.5 缓存下载包与 ccache（避免每次全量重编近 3 小时）
+      # -------------------------------------------------------
+
+      - name: Cache downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            immortalwrt/dl
+            ~/.ccache
+          key: 360t7-${{ inputs.source_ref }}-${{ github.run_id }}
+          restore-keys: |
+            360t7-${{ inputs.source_ref }}-
+
+      # -------------------------------------------------------
       # 3. 下载 ImmortalWrt 源码
       # -------------------------------------------------------
 
@@ -213,6 +227,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          echo "=== Upgrade golang to 1.27 ==="
+
+          # kenzok8 daed 2026.12.15 的 go.mod 要求 Go >= 1.27，
+          # 而 openwrt-25.12 的 packages feed 只有 Go 1.26，
+          # 编译 daed 时会报 "requires go >= 1.27.0"。
+          # 从 packages master 分支取 golang 1.27 覆盖。
+          rm -rf /tmp/packages-master
+          git clone --depth=1 --filter=blob:none --sparse \
+            --branch master \
+            https://github.com/immortalwrt/packages.git \
+            /tmp/packages-master
+          git -C /tmp/packages-master sparse-checkout set lang/golang
+          rm -rf feeds/packages/lang/golang
+          cp -a /tmp/packages-master/lang/golang feeds/packages/lang/golang
+          grep -E '^GO_DEFAULT_VERSION' \
+            feeds/packages/lang/golang/golang-values.mk
 
           echo "=== Install feeds ==="
 
@@ -422,6 +453,9 @@ jobs:
           echo "=== Disable vmlinux-btf package ==="
 
           set_config CONFIG_PACKAGE_vmlinux-btf n
+
+          # 启用 ccache，配合上面的缓存加速重编
+          set_config CONFIG_CCACHE y
 
           # ---------------------------------------------------
           # Apply extra packages config
