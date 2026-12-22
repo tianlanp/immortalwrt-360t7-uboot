@@ -292,6 +292,7 @@ jobs:
           ./scripts/feeds install -p daede luci-app-daede
           ./scripts/feeds install luci-theme-vantage
           ./scripts/feeds install luci-app-vantage
+          ./scripts/feeds install luci-app-vantage-updater
 
           # 断言 daed 确实来自 kenzok8 的 daede feed（日期版本号），
           # 防止以后 feed 顺序变化又悄悄编回官方 1.27.0。
@@ -436,6 +437,7 @@ jobs:
 
           set_config CONFIG_PACKAGE_luci-theme-vantage y
           set_config CONFIG_PACKAGE_luci-app-vantage y
+          set_config CONFIG_PACKAGE_luci-app-vantage-updater y
 
           # ---------------------------------------------------
           # Wireless drivers
@@ -548,7 +550,8 @@ jobs:
           # 任一关键包没选上就让编译失败，避免产出缺功能的固件。
           for pkg in daed luci-app-daede mosdns luci-app-mosdns \
                      v2ray-geoip v2ray-geosite \
-                     luci-theme-vantage luci-app-vantage zram-swap; do
+                     luci-theme-vantage luci-app-vantage \
+                     luci-app-vantage-updater zram-swap; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
               echo "ERROR: Required package not selected: $pkg"
               exit 1
