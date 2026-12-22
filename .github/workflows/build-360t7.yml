@@ -115,20 +115,6 @@ jobs:
           pahole --version
 
       # -------------------------------------------------------
-      # 2.5 缓存下载包与 ccache（避免每次全量重编近 3 小时）
-      # -------------------------------------------------------
-
-      - name: Cache downloads and ccache
-        uses: actions/cache@v4
-        with:
-          path: |
-            immortalwrt/dl
-            ~/.ccache
-          key: 360t7-${{ inputs.source_ref }}-${{ github.run_id }}
-          restore-keys: |
-            360t7-${{ inputs.source_ref }}-
-
-      # -------------------------------------------------------
       # 3. 下载 ImmortalWrt 源码
       # -------------------------------------------------------
 
@@ -152,6 +138,24 @@ jobs:
           echo "=== Source information ==="
           git log -1 --oneline
           git branch --show-current
+
+      # -------------------------------------------------------
+      # 3.5 缓存下载包与 ccache（避免每次全量重编近 3 小时）
+      # 必须放在 clone 之后：缓存命中会先建出 immortalwrt/dl，
+      # 若在 clone 之前恢复，git clone 会因目录非空直接失败。
+      # ccache 目录是源码树下的 .ccache（CONFIG_CCACHE_DIR 未设时
+      # 的默认值），不是 ~/.ccache，缓存后者等于没缓存。
+      # -------------------------------------------------------
+
+      - name: Cache downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            immortalwrt/dl
+            immortalwrt/.ccache
+          key: 360t7-${{ inputs.source_ref }}-${{ github.run_id }}
+          restore-keys: |
+            360t7-${{ inputs.source_ref }}-
 
       # -------------------------------------------------------
       # 4. 应用 360T7 hanwckf 108M 补丁
@@ -228,22 +232,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "=== Upgrade golang to 1.27 ==="
+          echo "=== Switch default golang to 1.27 ==="
 
           # kenzok8 daed 2026.12.15 的 go.mod 要求 Go >= 1.27，
-          # 而 openwrt-25.12 的 packages feed 只有 Go 1.26，
+          # 而 openwrt-25.12 的 packages feed 默认 Go 是 1.26，
           # 编译 daed 时会报 "requires go >= 1.27.0"。
-          # 从 packages master 分支取 golang 1.27 覆盖。
-          rm -rf /tmp/packages-master
-          git clone --depth=1 --filter=blob:none --sparse \
-            --branch master \
-            https://github.com/immortalwrt/packages.git \
-            /tmp/packages-master
-          git -C /tmp/packages-master sparse-checkout set lang/golang
-          rm -rf feeds/packages/lang/golang
-          cp -a /tmp/packages-master/lang/golang feeds/packages/lang/golang
-          grep -E '^GO_DEFAULT_VERSION' \
+          # feed 里其实已自带 golang1.27 包，只是默认版本没切过去，
+          # 改这一行即可，不用从 master 分支整目录覆盖。
+          sed -i 's/^GO_DEFAULT_VERSION:=.*/GO_DEFAULT_VERSION:=1.27/' \
             feeds/packages/lang/golang/golang-values.mk
+          grep -E '^GO_DEFAULT_VERSION:=1.27$' \
+            feeds/packages/lang/golang/golang-values.mk
+          test -f feeds/packages/lang/golang/golang1.27/Makefile
 
           echo "=== Install feeds ==="
 
