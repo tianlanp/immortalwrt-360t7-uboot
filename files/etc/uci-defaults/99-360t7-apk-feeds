@@ -1,0 +1,20 @@
+#!/bin/sh
+# 360T7 首次开机自动执行一次（刷机后，不论是否保留配置）
+# 1. 删除 vsean 镜像上不存在的 4 个第三方源，避免 apk 因不可用源拒绝升级
+# 2. 加上 kenzok8 dllkids 源（daed 在线更新）和 Vantage 签名源
+#    两个源的签名公钥已随固件放在 /etc/apk/keys/
+
+DF=/etc/apk/repositories.d/distfeeds.list
+CF=/etc/apk/repositories.d/customfeeds.list
+
+[ -f "$DF" ] && sed -i '/\/daede\/\|\/honk\/\|\/vantage\/\|\/video\//d' "$DF"
+
+touch "$CF"
+for url in \
+	https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53/packages.adb \
+	https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb
+do
+	grep -qxF "$url" "$CF" || echo "$url" >> "$CF"
+done
+
+exit 0
