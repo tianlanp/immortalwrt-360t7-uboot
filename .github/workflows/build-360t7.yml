@@ -594,6 +594,32 @@ jobs:
             .config
 
       # -------------------------------------------------------
+      # 9.5 随固件附带的自定义文件（files/ → 固件根目录）
+      # 首次开机脚本：删 vsean 4 个死源，加 dllkids / Vantage 源和公钥
+      # -------------------------------------------------------
+
+      - name: Add custom files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -d files ]; then
+            echo "No files/ directory, skip."
+            exit 0
+          fi
+
+          mkdir -p immortalwrt/files
+          cp -a files/. immortalwrt/files/
+          chmod 755 immortalwrt/files/etc/uci-defaults/* 2>/dev/null || true
+
+          echo "=== Custom files ==="
+          find immortalwrt/files -type f -exec ls -l {} \;
+
+          test -x immortalwrt/files/etc/uci-defaults/99-360t7-apk-feeds
+          test -f immortalwrt/files/etc/apk/keys/dllkids-feed.pub.pem
+          test -f immortalwrt/files/etc/apk/keys/vantage-signing.pem
+
+      # -------------------------------------------------------
       # 10. 下载依赖
       # -------------------------------------------------------
 
